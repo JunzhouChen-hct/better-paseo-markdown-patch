@@ -30,6 +30,10 @@ export interface RenderContext {
    */
   links?: LinkServices;
   imagePaths?: readonly string[];
+  displayMath?: boolean;
+  inlineMath?: boolean;
+  mathFontSize?: number;
+  mathMaxWidth?: number;
   /** Press on a path in the prose; absent: `PathText` falls back to its context. */
   onRevealPath?: (path: string) => void;
 }

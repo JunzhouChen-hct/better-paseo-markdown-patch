@@ -3,16 +3,9 @@ import type { Stats } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { updateCheckRpc } from "./shared/update-check";
-import { agentUpdatesRpc } from "./shared/agent-updates";
-import { createAgentUpdateCheck } from "./server/agent-updates";
 import { providerFamilyRpc } from "./shared/provider-family-rpc";
 import { providerIsCodex } from "./server/provider-family";
-import { openTerminalRpc, updateCommand } from "./shared/open-terminal";
-import { createUpdateCheck, startAutomaticUpdateCheck } from "./server/update-check";
-import { pluginDataDir } from "./server/plugin-data";
-import { openSystemTerminal } from "./server/open-terminal";
-import { PREFERENCES_SETTINGS, type FileOpenApp } from "./shared/preferences-settings";
+import type { FileOpenApp } from "./shared/preferences-settings";
 import { homeDirectoryRpc, isHtmlPath, installedEditorsRpc, MISSING_PREFIX, revealPathRpc, type FileOpenErrorKind } from "./shared/file-rpc";
 import { embeddedFontsRpc } from "./shared/font-rpc";
 import { type HighlightLine, type HighlightToken, highlightRpc } from "./shared/highlight-rpc";
@@ -26,14 +19,17 @@ import { linkTitleRpc } from "./shared/link-title-rpc";
 import { createLinkTitleLookup } from "./server/link-title";
 import { markBitmapsRpc } from "./shared/mark-rpc";
 import { isNetworkOrDevicePath } from "./shared/network-path";
-import { perfDumpRpc } from "./shared/perf-rpc";
 import { EMBEDDED_FONTS } from "./server/font-data";
 import { buildEngine, type HighlightEngine, type Highlighter } from "./server/highlight-dependencies";
 import { MARK_BITMAPS } from "./server/mark-bitmaps";
-import { writePerfDump } from "./server/perf-dump";
-import { registerTasksServer } from "./server/tasks/register";
-import { registerTimelineTranslation } from "./server/translation/service";
-import { registerTurnUsageServer } from "./server/turn-usage";
+import { createTurnUsageLedger, turnUsageDir } from "./server/turn-usage";
+import { turnUsageRpc } from "./shared/turn-usage-rpc";
+import { renderMath, type RenderOutput } from "./shared/math-rpc";
+import { replyPreferencesRpc, replyTranslationSettingsRpc } from "./shared/reply-preferences-rpc";
+import { readBetterPaseoSettings, readReplyPreferences } from "./server/reply-preferences";
+import { TIMELINE_TRANSLATION_SETTINGS, translateTimelineItemRpc } from "./shared/timeline-translation";
+import { createCredentialStore } from "./server/translation/credential";
+import { createTimelineTranslator, translationCredentialPath } from "./server/translation/service";
 import { launches } from "./server/open-path";
 import { findBesideCwd } from "./server/beside-path";
 import { EditorUnavailableError, installedEditors } from "./server/editor-target";
@@ -462,26 +458,37 @@ function tokenize(
 }
 
 export default function contribute(server: PluginServerContext) {
-  // Presentation preferences live in the daemon (host scope), so every
-  // client — including iOS and Android, which have no localStorage — reads
-  // and saves the same record (S5 fix round 1).
-  const preferences = server.registerSettings(PREFERENCES_SETTINGS);
-  const checkUpdate = createUpdateCheck(undefined, join(pluginDataDir(), "update-check.json"));
-  const stopAutomaticUpdateCheck = startAutomaticUpdateCheck(preferences, checkUpdate);
-  server.handle(updateCheckRpc, ({ action }) => checkUpdate(action));
-  server.handle(providerFamilyRpc, async ({ provider }, { paseo }) => ({ codex: await providerIsCodex(provider, paseo) }));
-  const checkAgents = createAgentUpdateCheck();
-  server.handle(agentUpdatesRpc, async ({ action }, { paseo }) => {
-    const settings = await preferences.read();
-    return checkAgents(action, paseo, settings.status === "ready" && settings.values.autoUpdateCheck);
+  server.handle(replyPreferencesRpc, readReplyPreferences);
+  const readTranslationSettings = () => readBetterPaseoSettings(
+    TIMELINE_TRANSLATION_SETTINGS.id, TIMELINE_TRANSLATION_SETTINGS.schema,
+  );
+  server.handle(replyTranslationSettingsRpc, readTranslationSettings);
+  const translator = createTimelineTranslator({
+    credentials: createCredentialStore(translationCredentialPath()),
+    settings: {
+      async read() {
+        const values = await readTranslationSettings();
+        return { status: "ready", values, revision: JSON.stringify(values) };
+      },
+    },
   });
-  server.handle(openTerminalRpc, () => openSystemTerminal(updateCommand()));
-  // The Tasks board's settings and its stop RPCs.
-  registerTasksServer(server);
-  // Timeline translation RPCs and settings.
-  registerTimelineTranslation(server);
-  // Each turn's token usage, kept on disk for the turn details.
-  registerTurnUsageServer(server);
+  server.handle(translateTimelineItemRpc, (input) => translator.request(input));
+  server.handle(providerFamilyRpc, async ({ provider }, { paseo }) => ({ codex: await providerIsCodex(provider, paseo) }));
+  const ledger = createTurnUsageLedger(turnUsageDir());
+  server.handle(turnUsageRpc, async ({ agentId, since }) => ({
+    turns: (await ledger.read(agentId)).filter((turn) => since === undefined || turn.endedAt >= since),
+  }));
+
+  let renderer: Promise<ReturnType<typeof import("./server/math/render").createMathRenderer>> | undefined;
+  server.handle(renderMath, async (input): Promise<RenderOutput> => {
+    try {
+      renderer ??= import("./server/math/render").then(({ createMathRenderer }) => createMathRenderer());
+      return await (await renderer).render(input);
+    } catch {
+      renderer = undefined;
+      return { ok: false, code: "renderer-unavailable", reason: "Local formula rendering failed" };
+    }
+  });
 
   server.handle(homeDirectoryRpc, () => ({ home: homedir() }));
   server.handle(installedEditorsRpc, async () => ({ apps: await installedEditors() }));
@@ -518,9 +525,7 @@ export default function contribute(server: PluginServerContext) {
     let app: FileOpenApp = "system";
     if (!entry.isDirectory() && !launches(target, entry) && !launches(realTarget, entry)) {
       try {
-        const settings = await preferences.read();
-        if (settings.status !== "ready") throw new Error("File open settings are unavailable");
-        app = settings.values.fileOpenApp;
+        app = (await readReplyPreferences()).fileOpenApp;
       } catch (error) {
         return revealFailure(error, "settings_unavailable");
       }
@@ -665,15 +670,7 @@ export default function contribute(server: PluginServerContext) {
   });
 
   // Debug only: answers `/bp-perf dump`. Idle until a client calls it.
-  server.handle(perfDumpRpc, async (input) => {
-    try {
-      return { path: await writePerfDump(input), error: null };
-    } catch (error) {
-      return { path: null, error: error instanceof Error ? error.message : String(error) };
-    }
-  });
-
-  // The highlighter and the cache sit at module scope on purpose, shared by
-  // every contribution, so a single teardown must not dispose them.
-  return () => { stopAutomaticUpdateCheck(); };
+  return async () => {
+    if (renderer) (await renderer).dispose();
+  };
 }

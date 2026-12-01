@@ -5,6 +5,7 @@ import { localImagePath, localPath } from "./local-path";
 import { lexBlock } from "../lex";
 import { parseWebLink } from "../../../tools/web-link";
 import { publicHost } from "../../../../shared/public-host";
+import { hasInlineMath } from "../inline-math-token";
 
 export type ProseLink = { kind: "path" | "file" | "url"; target: string };
 export interface NativeProseSource {
@@ -127,6 +128,7 @@ export function hasCodexInline(tokens: readonly Token[]): boolean {
 export function nativeParagraphs(tokens: readonly Token[]): boolean {
   return !hasCodexInline(tokens) && tokens.some((token) => token.type === "paragraph" || token.type === "text") && tokens.every((token) =>
     token.type === "space" || ((token.type === "paragraph" || token.type === "text") &&
+      !hasInlineMath(token.tokens) &&
       !token.tokens?.some((run) => run.type === "image" && localImagePath(run.href) !== null)));
 }
 

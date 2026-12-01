@@ -18,6 +18,7 @@ import { useFilePreview } from "../../../details/file-preview";
 import { linkFaviconSize } from "./inline";
 import { faviconFailed, faviconLoaded, faviconSource, prefetchFavicon, siteFaviconUrl, useFaviconSites } from "../../favicon-cache";
 import { webLinkSites, type FaviconPolicy } from "./native-prose-source";
+import { hasInlineMath } from "../inline-math-token";
 
 // Paseo 0.12 registers this Fabric component and its view config before rendering plugins.
 // Use the host's native view without bundling a second Markdown runtime or native library.
@@ -39,12 +40,14 @@ interface Props extends TextProps {
 /** A paragraph, heading or list body; code fences and tables keep their existing renderers. */
 export function MarkdownProse({ context, tokens, text, prefix, bold, style, ...rest }: Props) {
   const selection = useContext(BlockSelectionContext);
-  if (Platform.OS !== "ios" || context.plainProse || (tokens && hasCodexInline(tokens))) {
-    const body = text === undefined ? renderInline(tokens, context, "p", bold) : context.renderText ? context.renderText(text) : text;
+  const inlineAttachments = context.displayMath === true && hasInlineMath(tokens);
+  if (Platform.OS !== "ios" || context.plainProse || inlineAttachments || (tokens && hasCodexInline(tokens))) {
+    const inlineContext = inlineAttachments ? { ...context, mathFontSize: StyleSheet.flatten(style)?.fontSize } : context;
+    const body = text === undefined ? renderInline(tokens, inlineContext, "p", bold) : context.renderText ? context.renderText(text) : text;
     // A selected block (iOS while streaming, Android) gives up native selection
     // as the native prose does, so a double tap leaves one highlight, not two.
     // `selectionColor` is Android's highlight; web paints `::selection` (`text-selection.ts`).
-    return <ProseText style={style} selectionColor={context.tokens.textSelection} {...rest}
+    return <ProseText style={style} inlineAttachments={inlineAttachments} selectionColor={context.tokens.textSelection} {...rest}
       {...(selection?.selected ? { selectable: false } : null)}>{prefix
       ? [<ProseSpan key="prefix" style={context.styles.headingHash}>{prefix}</ProseSpan>, body]
       : body}</ProseText>;

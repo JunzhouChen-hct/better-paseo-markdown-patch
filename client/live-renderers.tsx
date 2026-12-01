@@ -28,7 +28,6 @@ import { useBlockContextMenu } from "./components/use-block-context-menu";
 import { TurnUsageRow, type TurnUsage } from "./components/user-message";
 import { NoticeCallout } from "./components/notice-callout";
 import { useEnhancerPreferences } from "./preferences";
-import { PreferenceSyncSlot } from "./state/preference-sync-slot";
 import { useIsLatestPrompt } from "./state/latest-prompt";
 import { useCodexProvider } from "./state/provider-family";
 import { useTurnFooter, useTurnWork, type WorkAnchor } from "./state/turn-footers";
@@ -296,7 +295,6 @@ function LiveToolCallRendererBody(props: PluginTimelineItemProps<LiveToolCallPay
       {group !== null ? (
         <>
           {probe.node}
-          <PreferenceSyncSlot />
           <PathContext.Provider value={pathContext}>
             <SelectionTranslationScope agentId={agentId} kind="tool_output" streaming={false}>
               <ToolCallout
@@ -392,7 +390,6 @@ function LiveReasoningRendererBody({
       ]}
     >
       {probe.node}
-      <PreferenceSyncSlot />
       <SelectionTranslationScope agentId={agentId} kind="reasoning" streaming={streaming}>
         <ReasoningCardMemo
           segmentation={segmentation}
@@ -504,7 +501,6 @@ function LiveTodoRendererBody({
       style={hostStacks ? undefined : emptyGapStyle(emptyGaps)}
     >
       {probe.node}
-      <PreferenceSyncSlot />
       {/* The panel's anchor: the checklist's header, or the row it folds to, in the same place. */}
       <View ref={panel.anchorRef} pointerEvents="none" style={[todoStyles.anchor, { height: rowHeight }]} />
       {role === "full" ? (
@@ -651,9 +647,8 @@ function AssistantBlockRenderer({ item, theme, layout, agentId, timestamp, inlin
   return <View {...surfaceProps(itemRootFont(preferences.uiFont), pluginRoot)} {...probe.viewProps}
     style={assistantBlockStyles.continuation}>
     {probe.node}
-    <PreferenceSyncSlot />
     <SelectionTranslationScope agentId={agentId} kind="assistant_message" streaming={item.data.phase === "streaming"}>
-      <InlineReplyBlock state={inline} replyKey={replyTranslationKey(agentId, timestamp.getTime())} theme={theme} tokens={tokens} compact={layout.compact} text={shown} originalText={item.data.text} codexDirectives={codexDirectives} firstBlock={item.data.blockIndex === 0} listContinuation={item.data.listContinuation}>{(openingRuleMargin) => <MarkdownView codexDirectives={codexDirectives} text={shown} tokens={tokens} variant={preferences.markdownVariant}
+      <InlineReplyBlock state={inline} replyKey={replyTranslationKey(agentId, timestamp.getTime())} theme={theme} tokens={tokens} compact={layout.compact} text={shown} originalText={item.data.text} codexDirectives={codexDirectives} firstBlock={item.data.blockIndex === 0} listContinuation={item.data.listContinuation}>{(openingRuleMargin) => <MarkdownView renderMath={item.data.phase !== "streaming"} codexDirectives={codexDirectives} text={shown} tokens={tokens} variant={preferences.markdownVariant}
         compact={layout.compact} firstBlock={item.data.blockIndex === 0} openingRuleMargin={openingRuleMargin} onRevealPath={onRevealPath}
         listContinuation={item.data.listContinuation} imagePaths={imagePaths}
         probeId={`assistant:${timestamp.getTime()}:${item.data.blockIndex}`} />}</InlineReplyBlock>
@@ -762,12 +757,11 @@ function LiveAssistantMessageRenderer({
       }
     >
       {probe.node}
-      <PreferenceSyncSlot />
       {envelope ? (
         <SystemCard envelope={envelope} tokens={tokens} compact={layout.compact} />
       ) : (
         <SelectionTranslationScope agentId={agentId} kind="assistant_message" streaming={streaming}>
-          {inline ? <InlineReplyBlock state={inline} replyKey={replyTranslationKey(agentId, timestamp.getTime())} theme={theme} tokens={tokens} compact={layout.compact} text={translated ?? revealed} originalText={item.data.text} codexDirectives={codexDirectives} firstBlock={wholeTranslated !== null || item.data.blockIndex === undefined || item.data.blockIndex === 0} listContinuation={wholeTranslated !== null ? false : item.data.listContinuation}>{(openingRuleMargin) => <MarkdownView codexDirectives={codexDirectives}
+          {inline ? <InlineReplyBlock state={inline} replyKey={replyTranslationKey(agentId, timestamp.getTime())} theme={theme} tokens={tokens} compact={layout.compact} text={translated ?? revealed} originalText={item.data.text} codexDirectives={codexDirectives} firstBlock={wholeTranslated !== null || item.data.blockIndex === undefined || item.data.blockIndex === 0} listContinuation={wholeTranslated !== null ? false : item.data.listContinuation}>{(openingRuleMargin) => <MarkdownView renderMath={!streaming} codexDirectives={codexDirectives}
             text={translated ?? revealed}
             firstBlock={wholeTranslated !== null || item.data.blockIndex === undefined || item.data.blockIndex === 0}
             openingRuleMargin={openingRuleMargin}
@@ -1037,7 +1031,6 @@ function LiveNoticeRendererBody({
   return (
     <View ref={rootRef} {...surfaceProps(itemRootFont(preferences.uiFont), pluginRoot)} {...probe.viewProps}>
       {probe.node}
-      <PreferenceSyncSlot />
       <NoticeCallout data={noticeData} tokens={tokens} at={timestamp} compact={layout.compact} translationAgentId={agentId} />
       <DetailsHostSlot agentId={agentId} itemKey={hostSlotKey} tokens={tokens} compact={layout.compact} />
     </View>
@@ -1155,7 +1148,6 @@ function LiveUserMessageRendererBody({
         <View key={id} {...promptAnchorMarker(id)} />
       ))}
       {probe.node}
-      <PreferenceSyncSlot />
       {envelope ? (
         <SystemCard envelope={envelope} tokens={tokens} compact={layout.compact} />
       ) : (

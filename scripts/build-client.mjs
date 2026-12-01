@@ -64,7 +64,7 @@ const CHUNK_ENTRY = "client/tasks/chunk/entry.ts";
 const CHUNK_DIR = "client/tasks/chunk";
 
 /** The host's client options (compiler.ts), minified. */
-function hostOptions(root) {
+export function hostOptions(root) {
   return {
     bundle: true,
     format: "cjs",
@@ -94,7 +94,7 @@ function hostOptions(root) {
  */
 const COPY_PROPS_GETTER = /\{get:\(\)=>([\w$]+)\[([\w$]+)\],enumerable:/g;
 
-function hermesInterop(code, name) {
+export function hermesInterop(code, name) {
   const found = code.match(COPY_PROPS_GETTER) ?? [];
   if (found.length !== 1) throw new Error(`build-client: expected one esbuild __copyProps getter in the ${name}, found ${found.length}`);
   return code.replace(COPY_PROPS_GETTER, "{value:$1[$2],enumerable:");

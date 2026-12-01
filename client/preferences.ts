@@ -205,15 +205,15 @@ export interface EnhancerPreferences {
  * (and, before fix round 1 of S5, the store itself). The daemon is the
  * source of truth on every platform; see `shared/preferences-settings.ts`.
  */
-export const STORAGE_KEY = "paseo/better-chat/preferences/v2";
+export const STORAGE_KEY = "paseo/better-paseo-markdown-patch/preferences/v2";
 /** Read once, to migrate; never written again. */
-export const LEGACY_STORAGE_KEY = "paseo/better-chat/preferences/v1";
+export const LEGACY_STORAGE_KEY = "paseo/better-paseo-markdown-patch/preferences/v1";
 /** Set once this client's local record has been offered to the daemon. */
-export const MIGRATED_KEY = "paseo/better-chat/preferences/migrated-to-daemon";
+export const MIGRATED_KEY = "paseo/better-paseo-markdown-patch/preferences/migrated-to-daemon";
 /** Keys from before the plugin id changed. Copied forward on the first read. */
-const PREVIOUS_STORAGE_KEY = "paseo/beautiful-chat/preferences/v2";
-const PREVIOUS_LEGACY_STORAGE_KEY = "paseo/beautiful-chat/preferences/v1";
-const PREVIOUS_MIGRATED_KEY = "paseo/beautiful-chat/preferences/migrated-to-daemon";
+const PREVIOUS_STORAGE_KEY = "paseo/markdown-patch/preferences/v2";
+const PREVIOUS_LEGACY_STORAGE_KEY = "paseo/markdown-patch/preferences/v1";
+const PREVIOUS_MIGRATED_KEY = "paseo/markdown-patch/preferences/migrated-to-daemon";
 
 function readKey(store: PreferenceStorage | undefined, key: string, previous: string): string | null {
   const current = store?.getItem(key);
@@ -251,7 +251,7 @@ export const DEFAULT_PREFERENCES: Readonly<EnhancerPreferences> = {
   timelineLevel: "standard",
   enhancedUserBubble: false,
   selectionActions: true,
-  assistantMarkdown: true,
+  assistantMarkdown: false,
   liveUiReplies: false,
   googleFavicons: false,
   linkTitles: true,

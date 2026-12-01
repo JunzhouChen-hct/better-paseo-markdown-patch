@@ -10,11 +10,11 @@ import { Lexer, type MarkedOptions, type Token, type TokenizerThis } from "../..
 import { perfCount, perfOn } from "../../debug/perf";
 import { insightStart, insightTokenizer } from "./insight";
 import { codexBlockStart, codexBlockTokenizer, codexInlineStart, codexInlineTokenizer } from "./codex";
+import { inlineMathStart, inlineMathTokenizer, protectMathTablePipes } from "./inline-math-token";
 
 /**
- * `$$ … $$` on its own lines: TeX shown as source (plan D6, no KaTeX). An
- * unclosed run takes the rest of the input, like an unclosed fence, so a
- * formula that is still streaming is a math block from its first character.
+ * Display math stays together while streaming, including before the closing
+ * delimiter has arrived.
  */
 export interface MathToken {
   type: "math";
@@ -25,14 +25,16 @@ export interface MathToken {
 
 const MATH_CLOSED_RE = /^ {0,3}\$\$([\s\S]*?)\$\$[ \t]*(?:\n+|$)/;
 const MATH_OPEN_RE = /^ {0,3}\$\$([\s\S]*)$/;
-const MATH_START_RE = /(?:^|\n) {0,3}\$\$/;
+const BRACKET_MATH_CLOSED_RE = /^ {0,3}\\\[((?:[ \t]*\n[\s\S]*?|[^\n]*?))\\\][ \t]*(?:\n+|$)/;
+const BRACKET_MATH_OPEN_RE = /^ {0,3}\\\[[ \t]*(?:\n([\s\S]*)|$)/;
+const MATH_START_RE = /(?:^|\n) {0,3}(?:\$\$|\\\[(?=[ \t]*(?:\n|$)|[^\n]*\\\][ \t]*(?:\n|$)))/;
 
 function mathTokenizer(src: string): MathToken | undefined {
-  const closed = MATH_CLOSED_RE.exec(src);
+  const closed = MATH_CLOSED_RE.exec(src) ?? BRACKET_MATH_CLOSED_RE.exec(src);
   if (closed !== null) {
     return { type: "math", raw: closed[0], text: (closed[1] ?? "").trim(), closed: true };
   }
-  const open = MATH_OPEN_RE.exec(src);
+  const open = MATH_OPEN_RE.exec(src) ?? BRACKET_MATH_OPEN_RE.exec(src);
   if (open !== null) {
     return { type: "math", raw: open[0], text: (open[1] ?? "").trim(), closed: false };
   }
@@ -96,6 +98,47 @@ const LITERAL_OPTIONS: MarkedOptions = {
   },
 };
 
+function withMathTables(options: MarkedOptions): MarkedOptions {
+  // Marked initializes its default tokenizer on the options on construction.
+  const tokenizer = new Lexer(options).options.tokenizer!;
+  const markedTable = tokenizer.table;
+  tokenizer.table = function (src) {
+    const candidate = this.rules.block.table.exec(src);
+    if (!candidate || !this.rules.other.tableDelimiter.test(candidate[2]!)) return undefined;
+    const raw = candidate[0];
+    if (!raw.includes("$") && !raw.includes("\\(")) return markedTable.call(this, src);
+
+    const columns = candidate[2]!.replace(this.rules.other.tableAlignChars, "").split("|").length;
+    const protectedSource = raw.split("\n").map((line, index) =>
+      index === 1 ? line : protectMathTablePipes(line, columns)).join("\n");
+    if (protectedSource !== raw) {
+      const table = markedTable.call(this, protectedSource);
+      if (table) {
+        // The lexer advances by raw.length. Copy and selection use this source too.
+        table.raw = raw;
+        return table;
+      }
+    }
+    return markedTable.call(this, src);
+  };
+  return options;
+}
+
+function mathOptions(base: MarkedOptions): MarkedOptions {
+  const extensions = base.extensions!;
+  return withMathTables({
+    ...base,
+    extensions: {
+      ...extensions,
+      inline: [inlineMathTokenizer, ...extensions.inline!],
+      startInline: [inlineMathStart, ...extensions.startInline!],
+    },
+  });
+}
+
+const MATH_LEXER_OPTIONS = mathOptions(LEXER_OPTIONS);
+const LITERAL_MATH_OPTIONS = mathOptions(LITERAL_OPTIONS);
+
 /** Block-level tokens only: what the splitter needs, without inline work. */
 export function lexBlockTokens(markdown: string, codex = true): Token[] {
   return new Lexer(codex ? LEXER_OPTIONS : LITERAL_OPTIONS).blockTokens(markdown);
@@ -119,9 +162,11 @@ const tails = new Map<string, Token[]>();
  * treat the result as read-only: it is shared by every block with this
  * source. `open` marks the tail of a reply that is still streaming.
  */
-export function lexBlock(raw: string, open = false, codex = true): Token[] {
-  const key = (codex ? "1" : "0") + raw;
-  const options = codex ? LEXER_OPTIONS : LITERAL_OPTIONS;
+export function lexBlock(raw: string, open = false, codex = true, inlineMath = false): Token[] {
+  const key = `${codex ? "1" : "0"}${inlineMath ? "m" : "p"}:${raw}`;
+  const options = codex
+    ? inlineMath ? MATH_LEXER_OPTIONS : LEXER_OPTIONS
+    : inlineMath ? LITERAL_MATH_OPTIONS : LITERAL_OPTIONS;
   const hit = lru.get(key);
   if (hit !== undefined) {
     // Re-inserting moves the key to the young end of the insertion order.

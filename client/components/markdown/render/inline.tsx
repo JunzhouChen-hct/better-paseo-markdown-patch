@@ -20,6 +20,8 @@ import { InlineFavicon } from "../../inline-favicon";
 
 import { LINK_HREF_ATTRIBUTE, LINK_PANE_ATTRIBUTE } from "../../link-card";
 import { dashKey, ensureLinkHoverStyle, linkHoverProps } from "./link-hover";
+import type { InlineMathToken } from "../inline-math-token";
+import { InlineMath } from "./inline-math";
 
 /** The visible text of an inline run, for measuring and summaries. */
 export function inlineText(tokens: readonly Token[] | undefined, literalCodex = false): string {
@@ -109,6 +111,11 @@ export function renderInline(
         return;
       case "br":
         out.push("\n");
+        return;
+      case "mathInline":
+        out.push(context.displayMath
+          ? <InlineMath key={key} token={token as InlineMathToken} context={context} />
+          : token.raw);
         return;
       case "html":
         // HTML is shown as the source the author wrote, never interpreted.

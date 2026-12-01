@@ -45,6 +45,8 @@ export interface MarkdownViewProps {
    * and its open code fence is not sent for highlighting yet.
    */
   streaming?: boolean;
+  /** Typeset LaTeX in settled assistant replies. */
+  renderMath?: boolean;
   /** Compact only: fenced code starts folded to a one-line summary. */
   collapseCode?: boolean;
   /** `layout.compact`: the touch layout's wider block gap. */
@@ -103,6 +105,7 @@ export function MarkdownView({
   tokens: given,
   variant,
   streaming = false,
+  renderMath = false,
   collapseCode = false,
   compact = false,
   quiet = false,
@@ -139,7 +142,7 @@ export function MarkdownView({
       const last = result.blocks.length - 1;
       const kinds = result.blocks.map((raw, index) => ({
         kind: blockKind(
-          index === last ? lexBlock(result.tail, streaming, codexDirectives) : lexBlock(raw, false, codexDirectives),
+          index === last ? lexBlock(result.tail, streaming, codexDirectives, renderMath) : lexBlock(raw, false, codexDirectives, renderMath),
         ),
       }));
       // A tail the repair held back entirely (a lone `#` or `-`) draws
@@ -148,7 +151,7 @@ export function MarkdownView({
       return kinds;
     });
     return result;
-  }, [text, cache, streaming, instance, codexDirectives]);
+  }, [text, cache, streaming, instance, codexDirectives, renderMath]);
 
   // Sizes follow the host's content size (S7 §2.3); the metrics object is
   // cached per input, so the context — and every finished block — stays put
@@ -165,6 +168,7 @@ export function MarkdownView({
   const plainProse = Platform.OS === "ios" && (streaming || renderText !== undefined);
   // Read once per reply and handed to its links: a link holds no hooks of its own.
   const links = useLinkServices(tokens);
+  const displayMath = renderMath && !streaming;
   const context = useMemo<RenderContext>(
     () => ({
       styles,
@@ -175,12 +179,14 @@ export function MarkdownView({
       plainProse,
       codexDirectives,
       blockSelection,
+      displayMath,
+      inlineMath: renderMath,
       onRevealPath,
       imagePaths,
       renderText,
       links,
     }),
-    [styles, tokens, metrics, variant, collapseCode, plainProse, codexDirectives, blockSelection, onRevealPath, imagePaths, renderText, links],
+    [styles, tokens, metrics, variant, collapseCode, plainProse, displayMath, renderMath, codexDirectives, blockSelection, onRevealPath, imagePaths, renderText, links],
   );
 
   // A streamed chunk changes the tail and leaves every block before it as it

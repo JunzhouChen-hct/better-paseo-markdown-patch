@@ -33,7 +33,7 @@ const MAX_JOBS = 200;
 type TranslationStartInput = Extract<TranslateTimelineItemInput, { action: "start" }>;
 
 interface Dependencies {
-  settings: PluginSettings<typeof timelineTranslationSettingsSchema>;
+  settings: Pick<PluginSettings<typeof timelineTranslationSettingsSchema>, "read">;
   credentials: CredentialStore;
   timeoutMs?: number;
   fetch?: typeof fetch;

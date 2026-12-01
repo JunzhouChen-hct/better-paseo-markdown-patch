@@ -13,6 +13,6 @@
     "esModuleInterop": true,
     "allowSyntheticDefaultImports": true
   },
-  "include": ["**/*.ts", "**/*.tsx"],
+  "include": ["index.client.tsx", "index.server.ts", "client", "server", "shared"],
   "exclude": ["node_modules", "docs/bench", ".archive", ".worktrees", ".showcase/out", "output"]
 }
