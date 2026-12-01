@@ -13,6 +13,7 @@ import { BETTER_PASEO_ID, replyPreferencesRpc, replyTranslationSettingsRpc } fro
 import { PREFERENCES_SETTINGS } from "./shared/preferences-settings";
 import { TIMELINE_TRANSLATION_SETTINGS } from "./shared/timeline-translation";
 import { forgetTranslationSettingsReader, noteTranslationSettingsChanged } from "./client/translation/settings-store";
+import { installReplyFooterSpacing } from "./client/web";
 
 export default function contribute(client: PluginClientContext) {
   setEmbeddedFontLoader(() => client.rpc(embeddedFontsRpc, {}).then((result) => result.faces));
@@ -92,6 +93,7 @@ export default function contribute(client: PluginClientContext) {
     },
   });
   refreshSettings();
+  const removeReplyFooterSpacing = installReplyFooterSpacing();
   return () => {
     readId++;
     forgetTranslationSettingsReader(fetchTranslation);
@@ -100,6 +102,7 @@ export default function contribute(client: PluginClientContext) {
     removeTransformer();
     removeAssistantRenderer();
     removeToolRenderer();
+    removeReplyFooterSpacing();
     setEmbeddedFontLoader(null);
     removeEmbeddedFonts();
     setMarkLoader(null);

@@ -7,8 +7,23 @@ import {
 } from "./ui/preview-frame";
 import { SELECTION_BAR_SELECTOR } from "./components/selection-actions";
 import { DESKTOP_OVERLAY } from "./ui/tokens/motion";
-import { radiusV2 } from "./components/theme-tokens";
+import { radiusV2, space } from "./components/theme-tokens";
 import { hasActiveDetailsKeyboard } from "./details/keyboard";
+
+export function installReplyFooterSpacing(): () => void {
+  if (Platform.OS !== "web" || typeof document === "undefined") return () => {};
+  const style = document.createElement("style");
+  const row = "[data-history-row-id]";
+  // 无原生工具栏的回复行只有一个内容容器，直接与下一条用户消息相邻。
+  style.textContent = `
+    [data-testid="agent-chat-scroll"] ${row}[data-plugin-row="true"]:has(+ ${row} [data-testid="user-message"])
+      > :only-child [data-replyfooterneedsroom="true"] {
+      margin-bottom: ${space.xs}px !important;
+    }
+  `;
+  document.head.appendChild(style);
+  return () => style.remove();
+}
 
 /** Device-only plugin preferences; these never pass through the daemon's settings API. */
 export function readDevicePreference(key: string): string | null {

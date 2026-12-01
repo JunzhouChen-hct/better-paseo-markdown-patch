@@ -84,6 +84,7 @@ export function AssistantFooter({ text, at, agentName, modelId, modelName, think
   const footerRef = useRef<View>(null);
   // On web the real gap to the host's footer corrects the modelled one (`host-footer-gap.ts`).
   const gap = useHostFooterGapCorrection(footerRef, hostFooter !== null, HOST_FOOTER_GAP);
+  const bottomMargin = (hostFooter && hostFooter.spaceAbove > 0 ? HOST_FOOTER_GAP - hostFooter.spaceAbove : space.lg) - gap.correction;
   const [detailsOpen, setDetailsOpen] = useState(false);
   const showDetails = useCallback(() => setDetailsOpen(true), []);
   const closeDetails = useCallback(() => setDetailsOpen(false), []);
@@ -124,7 +125,7 @@ export function AssistantFooter({ text, at, agentName, modelId, modelName, think
           // Keep Copy clear of the composer in both desktop and compact layouts.
           // Above the host's footer the row takes back the host's room instead,
           // leaving the two rows `HOST_FOOTER_GAP` apart.
-          marginBottom: (hostFooter && hostFooter.spaceAbove > 0 ? HOST_FOOTER_GAP - hostFooter.spaceAbove : space.lg) - gap.correction,
+          marginBottom: bottomMargin,
           flexDirection: "row",
           // A phone keeps one line and drops items instead (`fitOneLine`).
           flexWrap: compact ? "nowrap" : "wrap",
@@ -170,7 +171,7 @@ export function AssistantFooter({ text, at, agentName, modelId, modelName, think
           ...unselectable,
         },
       }),
-    [tokens, compact, hostFooter?.spaceAbove, gap.correction, lift],
+    [tokens, compact, bottomMargin, lift],
   );
 
   if (hosted && !(translation && canTranslate) && !modelName && startedAt == null) return null;
@@ -181,7 +182,10 @@ export function AssistantFooter({ text, at, agentName, modelId, modelName, think
       <Pressable ref={footerRef} testID="footer-toolbar" accessible={false} focusable={false}
         onPress={tapDetails} onLongPress={longPress} style={styles.container}
         // The web integration test reads how far the measured gap moved the row: 0 while the model holds.
-        {...(hostFooter ? { dataSet: { hostgapcorrection: String(gap.correction) } } as object : {})}
+        {...(hostFooter ? { dataSet: {
+          hostgapcorrection: String(gap.correction),
+          replyfooterneedsroom: bottomMargin < HOST_FOOTER_GAP ? "true" : undefined,
+        } } as object : {})}
         // No layout callback on a desktop row without the host's footer, which needs none.
         onLayout={compact || hostFooter ? (event: LayoutChangeEvent) => {
           if (compact) measure.row(event);
