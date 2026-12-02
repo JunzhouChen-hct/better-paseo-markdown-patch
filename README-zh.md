@@ -1,6 +1,14 @@
-# Better Paseo Markdown Patch
+# Better Paseo Patch
 
 [English](README.md)
+
+## 源码补丁管理器
+
+Better Paseo Patch 可以检查、应用和回退官方 Better Paseo 的公式渲染和回复底栏间距补丁。停用管理器时，它会从备份回退源码补丁，并重载已启用的 Better Paseo。
+
+使用管理器的公式补丁时，请开启官方 Better Paseo 的「回复使用插件 Markdown」。详见[补丁管理器安装和使用说明](better-paseo-patch/README-zh.md)。
+
+## 独立 Markdown 渲染插件
 
 适用于 Paseo 0.18 及以上。插件复用 [Better Paseo 1.8.0](https://github.com/RoundRedDot/better-paseo/tree/e1c0c35e729361fcd5d5bb125831808f4296f0ac) 的助手回复布局，回复结束后在本地排版 LaTeX。未闭合或无法排版的公式显示源码。
 

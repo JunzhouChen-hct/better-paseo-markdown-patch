@@ -18,7 +18,7 @@ Open **Settings → Plugins → Better Paseo Patch** to see the installed Better
 
 The LaTeX patch reuses the installed Better Paseo Markdown Patch renderer source. Run `npm run prepare:math` in that source directory before applying the patch.
 
-Use Restore to undo an applied patch. Applied files stay in the official Better Paseo installation until restored or overwritten by an official update. The status check detects both changes to the active installation and changes to its patched files.
+Use Restore to undo a single patch. Disabling Better Paseo Patch restores the original files from its backup and reloads Better Paseo if it is enabled. If Better Paseo was replaced or the files contain other edits, the manager keeps the backup. After re-enabling the manager, use Apply to select the patches again. Use Check All to see the current status.
 
 ## Command line
 

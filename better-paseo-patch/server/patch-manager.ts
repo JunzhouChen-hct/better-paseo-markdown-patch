@@ -1,4 +1,6 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { execCommand, type PluginServerContext } from "@getpaseo/plugin/server";
@@ -17,7 +19,7 @@ function detailFrom(error: unknown): string {
   return (description?.replace(/^Error:\s*/, "") || message || "补丁命令执行失败。").slice(0, 350);
 }
 
-export function registerPatchManager(server: PluginServerContext): void {
+export function registerPatchManager(server: PluginServerContext): () => Promise<void> {
   const home = process.env.PASEO_HOME || join(homedir(), ".paseo");
   const cli = process.env.PASEO_CLI || "paseo";
   const stateDir = join(home, "plugin-data", installId);
@@ -94,4 +96,38 @@ export function registerPatchManager(server: PluginServerContext): void {
       if (!started) pending = undefined;
     }
   });
+
+  return async () => {
+    const { plugins } = JSON.parse(await readFile(join(home, "config.json"), "utf8"));
+    const installation = plugins?.[installId];
+    if (installation?.enabled !== false || typeof installation.path !== "string") return;
+
+    const storage = join(stateDir, "source-patch");
+    const request = join(storage, "restore-on-disable");
+    await mkdir(storage, { recursive: true, mode: 0o700 });
+    try {
+      await writeFile(request, "", { flag: "wx", mode: 0o600 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") return;
+      throw error;
+    }
+
+    try {
+      const log = await open(join(storage, "restore-on-disable.log"), "w", 0o600);
+      try {
+        // 停用和重载共用守护进程的队列，回退进程在管理器退出后重载 Better Paseo。
+        const entry = join(installation.path, "scripts", "patch-better-paseo.mjs");
+        const child = spawn(process.execPath, [entry, "restore-all"], {
+          env, detached: true, stdio: ["ignore", log.fd, log.fd],
+        });
+        await once(child, "spawn");
+        child.unref();
+      } finally {
+        await log.close();
+      }
+    } catch (error) {
+      await rm(request, { force: true });
+      throw error;
+    }
+  };
 }

@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { cp, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
@@ -14,6 +15,7 @@ const cli = process.env.PASEO_CLI || "paseo";
 const storage = path.join(home, "plugin-data", "better-paseo-patch", "source-patch");
 const backup = path.join(storage, "backup");
 const receiptFile = path.join(backup, "receipt.json");
+const restoreRequest = path.join(storage, "restore-on-disable");
 const catalog = JSON.parse(await readFile(path.join(root, "patches", "catalog.json"), "utf8"));
 const files = ["index.server.ts", "index.client.ts", "server/tasks-chunk.ts", "server/formula-support.ts"];
 const mathClient = [
@@ -45,7 +47,7 @@ async function findOfficial(plugins = paseo("ls")) {
     throw new Error("The official checkout does not match its installed revision.");
   }
   const manifest = JSON.parse(await readFile(path.join(directory, "package.json"), "utf8"));
-  return { directory, revision: plugin.commit, version: manifest.version ?? null, enabled: plugin.enabled };
+  return { directory, revision: plugin.commit, version: manifest.version ?? null, enabled: plugin.enabled, status: plugin.status };
 }
 
 async function readOptional(file) {
@@ -137,6 +139,35 @@ async function readOriginals(receipt) {
   return original;
 }
 
+function checkKnownFiles(receipt, currentHashes) {
+  const snapshots = [receipt.original, receipt.patched, receipt.before].filter(Array.isArray);
+  if (currentHashes.some((value, index) => !snapshots.some((snapshot) => value === snapshot[index]))) {
+    throw new Error(`Better Paseo files changed since applying the patch. Backup: ${backup}`);
+  }
+}
+
+async function acquireSourceLock(waitForOperation = false) {
+  await mkdir(storage, { recursive: true, mode: 0o700 });
+  const lock = path.join(storage, "lock");
+  const deadline = Date.now() + 120_000;
+  for (;;) {
+    try {
+      await mkdir(lock, { mode: 0o700 });
+      return () => rm(lock, { recursive: true });
+    } catch (error) {
+      if (!waitForOperation || error.code !== "EEXIST" || Date.now() >= deadline) throw error;
+      await setTimeout(250);
+    }
+  }
+}
+
+async function checkApplyAllowed() {
+  const { plugins } = JSON.parse(await readFile(path.join(home, "config.json"), "utf8"));
+  if (plugins?.["better-paseo-patch"]?.enabled === false || await readOptional(restoreRequest)) {
+    throw new Error("Better Paseo Patch is disabled or restoring the original files.");
+  }
+}
+
 const sameInstall = (official, receipt) => official?.directory === receipt?.directory && official?.revision === receipt?.revision;
 const activeIds = (receipt) => receipt?.active ?? ["latex"];
 
@@ -182,30 +213,66 @@ function reload() {
   if (result.id !== id || result.status !== "running" || !result.enabled) throw new Error("Better Paseo did not reload successfully.");
 }
 
-async function activate(official, next, current) {
+async function activate(official, next, current, reloadAfterWrite = true) {
   const { directory } = official;
-  if (!sameInstall(await findOfficial(), official) || !same(hashes(await readFiles(directory)), hashes(current))) {
+  const installed = await findOfficial();
+  if (!sameInstall(installed, official) || !same(hashes(await readFiles(directory)), hashes(current))) {
     throw new Error("Better Paseo changed while the patch was being prepared.");
   }
   try {
     await writeFiles(directory, next);
-    reload();
+    if (reloadAfterWrite) reload();
   } catch (error) {
     try {
       await writeFiles(directory, current);
-      reload();
+      if (reloadAfterWrite) reload();
     } catch (rollbackError) {
       throw new AggregateError([error, rollbackError], `Could not switch or roll back Better Paseo. Backup: ${backup}`);
     }
     throw error;
+  }
+  return installed;
+}
+
+async function restoreAll() {
+  let unlock;
+  try {
+    unlock = await acquireSourceLock(true);
+    const receipt = await readReceipt();
+    if (!receipt) return console.log("Better Paseo has no source patch to restore.");
+    const official = await findOfficial();
+    if (!sameInstall(official, receipt)) {
+      return console.log(`Better Paseo installation changed. Previous backup retained: ${backup}`);
+    }
+    const current = await readFiles(official.directory);
+    checkKnownFiles(receipt, hashes(current));
+    const originals = await readOriginals(receipt);
+    const installed = await activate(official, originals, current, false);
+    if (installed.enabled && installed.status !== "disabled") {
+      try {
+        reload();
+      } catch (error) {
+        const latest = await findOfficial();
+        if (latest?.enabled && latest.status !== "disabled") throw error;
+      }
+    }
+    await rm(backup, { recursive: true });
+    console.log("Restored the official Better Paseo renderer.");
+  } finally {
+    try {
+      await rm(restoreRequest, { force: true });
+    } finally {
+      await unlock?.();
+    }
   }
 }
 
 async function main() {
   const [, , action, patchId = "latex"] = process.argv;
   if (action === "status") return console.log(JSON.stringify(await inspect()));
+  if (action === "restore-all") return restoreAll();
   const patch = catalog.find((entry) => entry.id === patchId);
-  if (!patch || (action !== "apply" && action !== "restore")) throw new Error("Usage: npm run patch:better-paseo -- status|apply|restore [patch-id]");
+  if (!patch || (action !== "apply" && action !== "restore")) throw new Error("Usage: npm run patch:better-paseo -- status|apply|restore|restore-all [patch-id]");
   if (patch.pluginId) {
     const enabled = action === "apply";
     const result = paseo(enabled ? "enable" : "disable", patch.pluginId);
@@ -214,10 +281,9 @@ async function main() {
     }
     return;
   }
-  await mkdir(storage, { recursive: true, mode: 0o700 });
-  const lock = path.join(storage, "lock");
-  await mkdir(lock, { mode: 0o700 });
+  const unlock = await acquireSourceLock();
   try {
+    if (action === "apply") await checkApplyAllowed();
     const official = await findOfficial();
     if (!official?.enabled) throw new Error("Enable the official Better Paseo plugin first.");
     if (official.revision !== patch.revision && action === "apply") {
@@ -234,10 +300,7 @@ async function main() {
     let current = await readFiles(directory);
     let currentHashes = hashes(current);
     const originals = previous ? await readOriginals(previous) : current;
-    const snapshots = previous ? [previous.original, previous.patched, previous.before].filter(Array.isArray) : [];
-    if (previous && currentHashes.some((value, index) => !snapshots.some((snapshot) => value === snapshot[index]))) {
-      throw new Error(`Better Paseo files changed since applying the patch. Backup: ${backup}`);
-    }
+    if (previous) checkKnownFiles(previous, currentHashes);
     let active = activeAt(previous, currentHashes);
     if (active === null) {
       await activate(official, originals, current);
@@ -263,6 +326,7 @@ async function main() {
     const work = await mkdtemp(path.join(os.tmpdir(), "better-paseo-source-patch-"));
     try {
       const next = await compilePatch(official, work, selected);
+      if (action === "apply") await checkApplyAllowed();
       const receipt = { directory, revision, original: hashes(originals), patched: hashes(next), active: [...activeSelection] };
       if (previous && same(currentHashes, receipt.patched)) {
         await replaceFile(receiptFile, JSON.stringify(receipt), 0o600);
@@ -281,7 +345,7 @@ async function main() {
     }
     console.log(action === "apply" ? `Applied ${patch.title}.` : `Restored ${patch.title}.`);
   } finally {
-    await rm(lock, { recursive: true });
+    await unlock();
   }
 }
 

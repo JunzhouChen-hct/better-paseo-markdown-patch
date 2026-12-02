@@ -18,7 +18,7 @@ paseo plugin install "$PWD"
 
 LaTeX 补丁复用已安装的 Better Paseo Markdown Patch 源码和本地公式资源。先在渲染插件目录执行 `npm run prepare:math`，再应用源码补丁。保持官方 Better Paseo 的「回复使用插件 Markdown」开启，公式和工具折叠由官方渲染器一起显示。
 
-已经应用的补丁会保留在 Better Paseo 安装里。需要还原时，在管理页点击该补丁的「回退」。官方更新后，检查页面会显示补丁是否被覆盖。
+点击「回退」可撤销单项补丁。停用 Better Paseo Patch 后，管理器会从备份还原原始文件，并重载已启用的 Better Paseo。如果官方安装已被替换，或运行文件有补丁之外的改动，管理器会保留备份。重新启用后，可按需应用补丁。点击「检查全部」可查看当前状态。
 
 ## 命令行
 
