@@ -1,0 +1,46 @@
+{
+  "name": "better-paseo-patch",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Better Paseo reply Markdown with local LaTeX rendering",
+  "license": "MIT",
+  "packageManager": "npm@11.16.0",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "patch:better-paseo": "node scripts/patch-better-paseo.mjs"
+  },
+  "dependencies": {
+    "@shikijs/core": "^4.0.2",
+    "@shikijs/engine-javascript": "^4.0.2",
+    "@shikijs/langs": "^4.0.2",
+    "@shikijs/themes": "^4.0.2",
+    "esbuild": "^0.28.2",
+    "remend": "1.4.0",
+    "@mathjax/mathjax-newcm-font": "4.1.3",
+    "@mathjax/src": "4.1.3",
+    "@resvg/resvg-wasm": "2.6.2",
+    "fontkit": "2.0.4"
+  },
+  "devDependencies": {
+    "@getpaseo/client": "0.16.0",
+    "@getpaseo/plugin": "0.16.0",
+    "@tanstack/react-query": "^5.90.11",
+    "@types/node": "^22.15.3",
+    "@types/react": "~19.2.0",
+    "@types/react-test-renderer": "19.1.0",
+    "playwright-core": "1.65.1",
+    "react": "19.2.3",
+    "react-native": "0.86.3",
+    "react-test-renderer": "19.2.3",
+    "tm-grammars": "^1.32.22",
+    "tm-themes": "^1.12.12",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.7",
+    "yoga-layout": "3.2.1",
+    "zod": "^4.4.3",
+    "@types/fontkit": "2.0.9"
+  },
+  "overrides": {
+    "@xmldom/xmldom": "0.9.12"
+  }
+}

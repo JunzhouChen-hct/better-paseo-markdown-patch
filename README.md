@@ -9,7 +9,7 @@ A separate Paseo plugin that adds LaTeX rendering to assistant replies. It uses 
 Requires Paseo 0.18 or later, Better Paseo, and Node.js 22 or later on the daemon host. When the daemon's Git client has access to this repository, install directly from Git.
 
 ```sh
-paseo plugin install github:JunzhouChen-hct/better-paseo-markdown-patch --ref markdown-patch
+paseo plugin install github:JunzhouChen-hct/better-paseo-patch --ref markdown-patch
 ```
 
 For a directory installation, run these commands in the checkout on the daemon host.

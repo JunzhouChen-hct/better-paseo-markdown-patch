@@ -1,0 +1,422 @@
+diff --git a/client/components/markdown/lex.ts b/client/components/markdown/lex.ts
+index 31d512b9..79dbe713 100644
+--- a/client/components/markdown/lex.ts
++++ b/client/components/markdown/lex.ts
+@@ -10,11 +10,11 @@ import { Lexer, type MarkedOptions, type Token, type TokenizerThis } from "../..
+ import { perfCount, perfOn } from "../../debug/perf";
+ import { insightStart, insightTokenizer } from "./insight";
+ import { codexBlockStart, codexBlockTokenizer, codexInlineStart, codexInlineTokenizer } from "./codex";
++import { inlineMathStart, inlineMathTokenizer, protectMathTablePipes } from "./inline-math-token";
+ 
+ /**
+- * `$$ … $$` on its own lines: TeX shown as source (plan D6, no KaTeX). An
+- * unclosed run takes the rest of the input, like an unclosed fence, so a
+- * formula that is still streaming is a math block from its first character.
++ * Display math stays together while streaming, including before the closing
++ * delimiter has arrived.
+  */
+ export interface MathToken {
+   type: "math";
+@@ -25,14 +25,16 @@ export interface MathToken {
+ 
+ const MATH_CLOSED_RE = /^ {0,3}\$\$([\s\S]*?)\$\$[ \t]*(?:\n+|$)/;
+ const MATH_OPEN_RE = /^ {0,3}\$\$([\s\S]*)$/;
+-const MATH_START_RE = /(?:^|\n) {0,3}\$\$/;
++const BRACKET_MATH_CLOSED_RE = /^ {0,3}\\\[((?:[ \t]*\n[\s\S]*?|[^\n]*?))\\\][ \t]*(?:\n+|$)/;
++const BRACKET_MATH_OPEN_RE = /^ {0,3}\\\[[ \t]*(?:\n([\s\S]*)|$)/;
++const MATH_START_RE = /(?:^|\n) {0,3}(?:\$\$|\\\[(?=[ \t]*(?:\n|$)|[^\n]*\\\][ \t]*(?:\n|$)))/;
+ 
+ function mathTokenizer(src: string): MathToken | undefined {
+-  const closed = MATH_CLOSED_RE.exec(src);
++  const closed = MATH_CLOSED_RE.exec(src) ?? BRACKET_MATH_CLOSED_RE.exec(src);
+   if (closed !== null) {
+     return { type: "math", raw: closed[0], text: (closed[1] ?? "").trim(), closed: true };
+   }
+-  const open = MATH_OPEN_RE.exec(src);
++  const open = MATH_OPEN_RE.exec(src) ?? BRACKET_MATH_OPEN_RE.exec(src);
+   if (open !== null) {
+     return { type: "math", raw: open[0], text: (open[1] ?? "").trim(), closed: false };
+   }
+@@ -96,6 +98,47 @@ const LITERAL_OPTIONS: MarkedOptions = {
+   },
+ };
+ 
++function withMathTables(options: MarkedOptions): MarkedOptions {
++  // Marked initializes its default tokenizer on the options on construction.
++  const tokenizer = new Lexer(options).options.tokenizer!;
++  const markedTable = tokenizer.table;
++  tokenizer.table = function (src) {
++    const candidate = this.rules.block.table.exec(src);
++    if (!candidate || !this.rules.other.tableDelimiter.test(candidate[2]!)) return undefined;
++    const raw = candidate[0];
++    if (!raw.includes("$") && !raw.includes("\\(")) return markedTable.call(this, src);
++
++    const columns = candidate[2]!.replace(this.rules.other.tableAlignChars, "").split("|").length;
++    const protectedSource = raw.split("\n").map((line, index) =>
++      index === 1 ? line : protectMathTablePipes(line, columns)).join("\n");
++    if (protectedSource !== raw) {
++      const table = markedTable.call(this, protectedSource);
++      if (table) {
++        // The lexer advances by raw.length. Copy and selection use this source too.
++        table.raw = raw;
++        return table;
++      }
++    }
++    return markedTable.call(this, src);
++  };
++  return options;
++}
++
++function mathOptions(base: MarkedOptions): MarkedOptions {
++  const extensions = base.extensions!;
++  return withMathTables({
++    ...base,
++    extensions: {
++      ...extensions,
++      inline: [inlineMathTokenizer, ...extensions.inline!],
++      startInline: [inlineMathStart, ...extensions.startInline!],
++    },
++  });
++}
++
++const MATH_LEXER_OPTIONS = mathOptions(LEXER_OPTIONS);
++const LITERAL_MATH_OPTIONS = mathOptions(LITERAL_OPTIONS);
++
+ /** Block-level tokens only: what the splitter needs, without inline work. */
+ export function lexBlockTokens(markdown: string, codex = true): Token[] {
+   return new Lexer(codex ? LEXER_OPTIONS : LITERAL_OPTIONS).blockTokens(markdown);
+@@ -119,9 +162,11 @@ const tails = new Map<string, Token[]>();
+  * treat the result as read-only: it is shared by every block with this
+  * source. `open` marks the tail of a reply that is still streaming.
+  */
+-export function lexBlock(raw: string, open = false, codex = true): Token[] {
+-  const key = (codex ? "1" : "0") + raw;
+-  const options = codex ? LEXER_OPTIONS : LITERAL_OPTIONS;
++export function lexBlock(raw: string, open = false, codex = true, inlineMath = false): Token[] {
++  const key = `${codex ? "1" : "0"}${inlineMath ? "m" : "p"}:${raw}`;
++  const options = codex
++    ? inlineMath ? MATH_LEXER_OPTIONS : LEXER_OPTIONS
++    : inlineMath ? LITERAL_MATH_OPTIONS : LITERAL_OPTIONS;
+   const hit = lru.get(key);
+   if (hit !== undefined) {
+     // Re-inserting moves the key to the young end of the insertion order.
+diff --git a/client/components/markdown/markdown-view.tsx b/client/components/markdown/markdown-view.tsx
+index a2a7b4fb..02e2e54a 100644
+--- a/client/components/markdown/markdown-view.tsx
++++ b/client/components/markdown/markdown-view.tsx
+@@ -45,6 +45,8 @@ export interface MarkdownViewProps {
+    * and its open code fence is not sent for highlighting yet.
+    */
+   streaming?: boolean;
++  /** Typeset LaTeX in settled assistant replies. */
++  renderMath?: boolean;
+   /** Compact only: fenced code starts folded to a one-line summary. */
+   collapseCode?: boolean;
+   /** `layout.compact`: the touch layout's wider block gap. */
+@@ -103,6 +105,7 @@ export function MarkdownView({
+   tokens: given,
+   variant,
+   streaming = false,
++  renderMath = false,
+   collapseCode = false,
+   compact = false,
+   quiet = false,
+@@ -139,7 +142,7 @@ export function MarkdownView({
+       const last = result.blocks.length - 1;
+       const kinds = result.blocks.map((raw, index) => ({
+         kind: blockKind(
+-          index === last ? lexBlock(result.tail, streaming, codexDirectives) : lexBlock(raw, false, codexDirectives),
++          index === last ? lexBlock(result.tail, streaming, codexDirectives, renderMath) : lexBlock(raw, false, codexDirectives, renderMath),
+         ),
+       }));
+       // A tail the repair held back entirely (a lone `#` or `-`) draws
+@@ -148,7 +151,7 @@ export function MarkdownView({
+       return kinds;
+     });
+     return result;
+-  }, [text, cache, streaming, instance, codexDirectives]);
++  }, [text, cache, streaming, instance, codexDirectives, renderMath]);
+ 
+   // Sizes follow the host's content size (S7 §2.3); the metrics object is
+   // cached per input, so the context — and every finished block — stays put
+@@ -165,6 +168,7 @@ export function MarkdownView({
+   const plainProse = Platform.OS === "ios" && (streaming || renderText !== undefined);
+   // Read once per reply and handed to its links: a link holds no hooks of its own.
+   const links = useLinkServices(tokens);
++  const displayMath = renderMath && !streaming;
+   const context = useMemo<RenderContext>(
+     () => ({
+       styles,
+@@ -175,12 +179,14 @@ export function MarkdownView({
+       plainProse,
+       codexDirectives,
+       blockSelection,
++      displayMath,
++      inlineMath: renderMath,
+       onRevealPath,
+       imagePaths,
+       renderText,
+       links,
+     }),
+-    [styles, tokens, metrics, variant, collapseCode, plainProse, codexDirectives, blockSelection, onRevealPath, imagePaths, renderText, links],
++    [styles, tokens, metrics, variant, collapseCode, plainProse, displayMath, renderMath, codexDirectives, blockSelection, onRevealPath, imagePaths, renderText, links],
+   );
+ 
+   // A streamed chunk changes the tail and leaves every block before it as it
+diff --git a/client/components/markdown/render/blocks.tsx b/client/components/markdown/render/blocks.tsx
+index e52ea058..a3844ac0 100644
+--- a/client/components/markdown/render/blocks.tsx
++++ b/client/components/markdown/render/blocks.tsx
+@@ -9,6 +9,8 @@ import { lexBlock } from "../lex";
+ import { CodexBlock } from "./codex-block";
+ import { CodexFileGroup } from "./codex-cards";
+ import { CodeBlock } from "./code-block";
++import { DisplayMath } from "./display-math";
++import { codeLanguage, fenceClosed } from "./text";
+ import type { RenderContext } from "./context";
+ import { codeSurface } from "../../host-font-escape";
+ import { contentTextProps, contentTextStyle } from "../../../ui/content-text";
+@@ -147,8 +149,10 @@ function renderBlock(
+   }
+ 
+   if (generic.type === "math") {
+-    // TeX source on the code face (plan D6): readable, and copyable as TeX.
+     const math = generic as unknown as MathToken;
++    if (context.displayMath && math.closed && math.text) {
++      return <DisplayMath key={key} tex={math.text} context={context} />;
++    }
+     return (
+       <MarkdownProse key={key} context={context} {...(codeSurface as object)} style={styles.plain} text={math.text} />
+     );
+@@ -218,6 +222,9 @@ function renderBlock(
+       return <QuoteBlock key={key} token={token} context={context} prefix={key} options={options} />;
+ 
+     case "code":
++      if (context.displayMath && codeLanguage(token.lang).toLowerCase() === "math" && fenceClosed(token.raw) && token.text.trim()) {
++        return <DisplayMath key={key} tex={token.text} context={context} />;
++      }
+       return <CodeBlock key={key} token={token} context={context} open={options.open} />;
+ 
+     case "hr":
+diff --git a/client/components/markdown/render/context.ts b/client/components/markdown/render/context.ts
+index b8bdce2c..207f2e9a 100644
+--- a/client/components/markdown/render/context.ts
++++ b/client/components/markdown/render/context.ts
+@@ -30,6 +30,10 @@ export interface RenderContext {
+    */
+   links?: LinkServices;
+   imagePaths?: readonly string[];
++  displayMath?: boolean;
++  inlineMath?: boolean;
++  mathFontSize?: number;
++  mathMaxWidth?: number;
+   /** Press on a path in the prose; absent: `PathText` falls back to its context. */
+   onRevealPath?: (path: string) => void;
+ }
+diff --git a/client/components/markdown/render/inline.tsx b/client/components/markdown/render/inline.tsx
+index fcd2a9b1..9adaf7ad 100644
+--- a/client/components/markdown/render/inline.tsx
++++ b/client/components/markdown/render/inline.tsx
+@@ -20,6 +20,8 @@ import { InlineFavicon } from "../../inline-favicon";
+ 
+ import { LINK_HREF_ATTRIBUTE, LINK_PANE_ATTRIBUTE } from "../../link-card";
+ import { dashKey, ensureLinkHoverStyle, linkHoverProps } from "./link-hover";
++import type { InlineMathToken } from "../inline-math-token";
++import { InlineMath } from "./inline-math";
+ 
+ /** The visible text of an inline run, for measuring and summaries. */
+ export function inlineText(tokens: readonly Token[] | undefined, literalCodex = false): string {
+@@ -110,6 +112,11 @@ export function renderInline(
+       case "br":
+         out.push("\n");
+         return;
++      case "mathInline":
++        out.push(context.displayMath
++          ? <InlineMath key={key} token={token as InlineMathToken} context={context} />
++          : token.raw);
++        return;
+       case "html":
+         // HTML is shown as the source the author wrote, never interpreted.
+         out.push(context.renderText ? context.renderText(token.raw) : token.raw);
+diff --git a/client/components/markdown/render/md-block.tsx b/client/components/markdown/render/md-block.tsx
+index ce98ef9c..0cce563b 100644
+--- a/client/components/markdown/render/md-block.tsx
++++ b/client/components/markdown/render/md-block.tsx
+@@ -37,7 +37,7 @@ function MdBlockBody({ raw, open, first, openingRuleMargin, context, id }: MdBlo
+     finishedBefore.current = !open;
+   });
+ 
+-  const tokens = lexBlock(raw, open, context.codexDirectives === true);
++  const tokens = lexBlock(raw, open, context.codexDirectives === true, context.inlineMath);
+   // While the block is the open tail, the parts a chunk left alone keep what
+   // was drawn for them. A link definition or a footnote changes how text
+   // before it reads, so a block holding one is drawn whole every time.
+diff --git a/client/components/markdown/render/native-prose-source.ts b/client/components/markdown/render/native-prose-source.ts
+index 9e07b25f..ab35cf68 100644
+--- a/client/components/markdown/render/native-prose-source.ts
++++ b/client/components/markdown/render/native-prose-source.ts
+@@ -5,6 +5,7 @@ import { localImagePath, localPath } from "./local-path";
+ import { lexBlock } from "../lex";
+ import { parseWebLink } from "../../../tools/web-link";
+ import { publicHost } from "../../../../shared/public-host";
++import { hasInlineMath } from "../inline-math-token";
+ 
+ export type ProseLink = { kind: "path" | "file" | "url"; target: string };
+ export interface NativeProseSource {
+@@ -127,6 +128,7 @@ export function hasCodexInline(tokens: readonly Token[]): boolean {
+ export function nativeParagraphs(tokens: readonly Token[]): boolean {
+   return !hasCodexInline(tokens) && tokens.some((token) => token.type === "paragraph" || token.type === "text") && tokens.every((token) =>
+     token.type === "space" || ((token.type === "paragraph" || token.type === "text") &&
++      !hasInlineMath(token.tokens) &&
+       !token.tokens?.some((run) => run.type === "image" && localImagePath(run.href) !== null)));
+ }
+ 
+diff --git a/client/components/markdown/render/prose.tsx b/client/components/markdown/render/prose.tsx
+index dfa85727..33797ddc 100644
+--- a/client/components/markdown/render/prose.tsx
++++ b/client/components/markdown/render/prose.tsx
+@@ -18,6 +18,7 @@ import { useFilePreview } from "../../../details/file-preview";
+ import { linkFaviconSize } from "./inline";
+ import { faviconFailed, faviconLoaded, faviconSource, prefetchFavicon, siteFaviconUrl, useFaviconSites } from "../../favicon-cache";
+ import { webLinkSites, type FaviconPolicy } from "./native-prose-source";
++import { hasInlineMath } from "../inline-math-token";
+ 
+ // Paseo 0.12 registers this Fabric component and its view config before rendering plugins.
+ // Use the host's native view without bundling a second Markdown runtime or native library.
+@@ -39,12 +40,14 @@ interface Props extends TextProps {
+ /** A paragraph, heading or list body; code fences and tables keep their existing renderers. */
+ export function MarkdownProse({ context, tokens, text, prefix, bold, style, ...rest }: Props) {
+   const selection = useContext(BlockSelectionContext);
+-  if (Platform.OS !== "ios" || context.plainProse || (tokens && hasCodexInline(tokens))) {
+-    const body = text === undefined ? renderInline(tokens, context, "p", bold) : context.renderText ? context.renderText(text) : text;
++  const inlineAttachments = context.displayMath === true && hasInlineMath(tokens);
++  if (Platform.OS !== "ios" || context.plainProse || inlineAttachments || (tokens && hasCodexInline(tokens))) {
++    const inlineContext = inlineAttachments ? { ...context, mathFontSize: StyleSheet.flatten(style)?.fontSize } : context;
++    const body = text === undefined ? renderInline(tokens, inlineContext, "p", bold) : context.renderText ? context.renderText(text) : text;
+     // A selected block (iOS while streaming, Android) gives up native selection
+     // as the native prose does, so a double tap leaves one highlight, not two.
+     // `selectionColor` is Android's highlight; web paints `::selection` (`text-selection.ts`).
+-    return <ProseText style={style} selectionColor={context.tokens.textSelection} {...rest}
++    return <ProseText style={style} inlineAttachments={inlineAttachments} selectionColor={context.tokens.textSelection} {...rest}
+       {...(selection?.selected ? { selectable: false } : null)}>{prefix
+       ? [<ProseSpan key="prefix" style={context.styles.headingHash}>{prefix}</ProseSpan>, body]
+       : body}</ProseText>;
+diff --git a/client/components/markdown/render/table.tsx b/client/components/markdown/render/table.tsx
+index a27ae855..347ac2bb 100644
+--- a/client/components/markdown/render/table.tsx
++++ b/client/components/markdown/render/table.tsx
+@@ -3,6 +3,7 @@ import { Animated, Platform, ScrollView, StyleSheet, Text, View, type LayoutChan
+ import type { Tokens } from "../../../vendor/marked";
+ import type { RenderContext } from "./context";
+ import { inlineWidth, renderInline } from "./inline";
++import { hasInlineMath } from "../inline-math-token";
+ import { nextReuse, reuseNode, type NodeReuse } from "./reuse";
+ import { contentTextProps, contentTextStyle } from "../../../ui/content-text";
+ import { TableCopyMenu } from "./table-copy-menu";
+@@ -155,6 +156,11 @@ export function MdTable({
+       {cells.map((cell, column) => {
+         const cellKey = `${cellPrefix}${column}`;
+         const selected = rangeHas(ranges, row, column);
++        const cellContext = context.displayMath && hasInlineMath(cell.tokens) ? {
++          ...context,
++          mathFontSize: metrics.cellSize,
++          mathMaxWidth: Math.max(1, (widths[column] ?? metrics.columnMin) - TABLE_CELL_PADDING * 2 - TABLE_DIVIDER_WIDTH),
++        } : context;
+         // One Text per cell: on iOS and Android the frame takes the touches
+         // and finds the cell from its rows and column starts.
+         return (
+@@ -176,7 +182,7 @@ export function MdTable({
+               selected && { backgroundColor: context.tokens.textSelection },
+             ]}
+           >
+-            {renderInline(cell.tokens, context, cellKey)}
++            {renderInline(cell.tokens, cellContext, cellKey)}
+           </Text>
+         );
+       })}
+diff --git a/client/components/markdown/repair.ts b/client/components/markdown/repair.ts
+index c624bcf3..2db0e2e3 100644
+--- a/client/components/markdown/repair.ts
++++ b/client/components/markdown/repair.ts
+@@ -22,6 +22,7 @@
+  * `comparisonOperators`, which would rewrite what the author wrote.
+  */
+ import remend, { isWithinCodeBlock, type RemendHandler } from "remend";
++import { protectMathTablePipes } from "./inline-math-token";
+ 
+ // Digits alone are held too: `1` is a paragraph, `1.` an empty item and `1. x`
+ // a list, so a reveal that jumps from `1` past the held `1.` would draw a
+@@ -98,14 +99,14 @@ const tableHeader: RemendHandler = {
+ 
+     // A header row on its own: give it the delimiter it is about to get.
+     if (!ROW_RE.test(previous)) {
+-      const width = rowCells(line).length;
++      const width = rowCells(protectMathTablePipes(line)).length;
+       if (width === 0) return input;
+       return `${text}\n${delimiterFor(width)}`;
+     }
+ 
+     // Header plus a delimiter still being typed: finish the delimiter.
+     if (DELIMITER_RE.test(line) && !ROW_RE.test(lineTwoBack)) {
+-      const width = rowCells(previous).length;
++      const width = rowCells(protectMathTablePipes(previous)).length;
+       if (width === 0) return input;
+       return `${text.slice(0, start)}${delimiterFor(width, rowCells(line))}`;
+     }
+diff --git a/client/ui/prose-text.tsx b/client/ui/prose-text.tsx
+index af54b0e2..049642d1 100644
+--- a/client/ui/prose-text.tsx
++++ b/client/ui/prose-text.tsx
+@@ -151,8 +151,8 @@ function fragments(children: ReactNode, run: Run): ReactNode[] {
+  * Inline runs inside it must be `ProseSpan`s: on iOS a plain `Text` nested in
+  * the native root is not part of its text and does not draw.
+  */
+-export function ProseText({ style, children, ...rest }: TextProps) {
+-  const native = nativeProse();
++export function ProseText({ style, children, inlineAttachments, ...rest }: TextProps & { inlineAttachments?: boolean }) {
++  const native = !inlineAttachments && nativeProse();
+   const run = useMemo<Run>(() => ({ style: fragmentStyle(null, style) }), [style]);
+   // UITextView starts on the system background, black in dark mode, and the
+   // root only repaints when its fill prop changes: give it one, as
+--- a/client/live-renderers.tsx
++++ b/client/live-renderers.tsx
+@@ -653,7 +653,7 @@
+     {probe.node}
+     <PreferenceSyncSlot />
+     <SelectionTranslationScope agentId={agentId} kind="assistant_message" streaming={item.data.phase === "streaming"}>
+-      <InlineReplyBlock state={inline} replyKey={replyTranslationKey(agentId, timestamp.getTime())} theme={theme} tokens={tokens} compact={layout.compact} text={shown} originalText={item.data.text} codexDirectives={codexDirectives} firstBlock={item.data.blockIndex === 0} listContinuation={item.data.listContinuation}>{(openingRuleMargin) => <MarkdownView codexDirectives={codexDirectives} text={shown} tokens={tokens} variant={preferences.markdownVariant}
++      <InlineReplyBlock state={inline} replyKey={replyTranslationKey(agentId, timestamp.getTime())} theme={theme} tokens={tokens} compact={layout.compact} text={shown} originalText={item.data.text} codexDirectives={codexDirectives} firstBlock={item.data.blockIndex === 0} listContinuation={item.data.listContinuation}>{(openingRuleMargin) => <MarkdownView renderMath={item.data.phase !== "streaming"} codexDirectives={codexDirectives} text={shown} tokens={tokens} variant={preferences.markdownVariant}
+         compact={layout.compact} firstBlock={item.data.blockIndex === 0} openingRuleMargin={openingRuleMargin} onRevealPath={onRevealPath}
+         listContinuation={item.data.listContinuation} imagePaths={imagePaths}
+         probeId={`assistant:${timestamp.getTime()}:${item.data.blockIndex}`} />}</InlineReplyBlock>
+@@ -767,7 +767,7 @@
+         <SystemCard envelope={envelope} tokens={tokens} compact={layout.compact} />
+       ) : (
+         <SelectionTranslationScope agentId={agentId} kind="assistant_message" streaming={streaming}>
+-          {inline ? <InlineReplyBlock state={inline} replyKey={replyTranslationKey(agentId, timestamp.getTime())} theme={theme} tokens={tokens} compact={layout.compact} text={translated ?? revealed} originalText={item.data.text} codexDirectives={codexDirectives} firstBlock={wholeTranslated !== null || item.data.blockIndex === undefined || item.data.blockIndex === 0} listContinuation={wholeTranslated !== null ? false : item.data.listContinuation}>{(openingRuleMargin) => <MarkdownView codexDirectives={codexDirectives}
++          {inline ? <InlineReplyBlock state={inline} replyKey={replyTranslationKey(agentId, timestamp.getTime())} theme={theme} tokens={tokens} compact={layout.compact} text={translated ?? revealed} originalText={item.data.text} codexDirectives={codexDirectives} firstBlock={wholeTranslated !== null || item.data.blockIndex === undefined || item.data.blockIndex === 0} listContinuation={wholeTranslated !== null ? false : item.data.listContinuation}>{(openingRuleMargin) => <MarkdownView renderMath={!streaming} codexDirectives={codexDirectives}
+             text={translated ?? revealed}
+             firstBlock={wholeTranslated !== null || item.data.blockIndex === undefined || item.data.blockIndex === 0}
+             openingRuleMargin={openingRuleMargin}
+--- a/index.server.ts
++++ b/index.server.ts
+@@ -3,6 +3,7 @@
+ import { homedir } from "node:os";
+ import { isAbsolute, join, resolve } from "node:path";
+ import type { PluginServerContext } from "@getpaseo/plugin/server";
++import registerFormulaRendering from "./server/formula-support";
+ import { updateCheckRpc } from "./shared/update-check";
+ import { agentUpdatesRpc } from "./shared/agent-updates";
+ import { createAgentUpdateCheck } from "./server/agent-updates";
+@@ -675,5 +676,9 @@
+ 
+   // The highlighter and the cache sit at module scope on purpose, shared by
+   // every contribution, so a single teardown must not dispose them.
+-  return () => { stopAutomaticUpdateCheck(); };
+-}
++  const stopFormulaRendering = registerFormulaRendering(server);
++  return async () => {
++    stopAutomaticUpdateCheck();
++    await stopFormulaRendering();
++  };
++}

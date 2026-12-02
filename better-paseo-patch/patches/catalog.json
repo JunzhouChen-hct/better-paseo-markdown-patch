@@ -1,0 +1,26 @@
+[
+  {
+    "id": "latex",
+    "title": "LaTeX 公式渲染",
+    "description": "在已完成的回复中渲染行内公式、块级公式和表格公式。",
+    "version": "1.8.0",
+    "revision": "e1c0c35e729361fcd5d5bb125831808f4296f0ac",
+    "source": "better-paseo-1.8.0.patch",
+    "assets": "latex"
+  },
+  {
+    "id": "reply-spacing",
+    "title": "回复底栏间距",
+    "description": "在桌面和网页为回复底栏与紧随的用户消息留出间距。",
+    "version": "1.8.0",
+    "revision": "e1c0c35e729361fcd5d5bb125831808f4296f0ac",
+    "source": "reply-spacing-1.8.0.patch"
+  },
+  {
+    "id": "enhanced-prompt",
+    "title": "增强提问气泡",
+    "description": "为桌面和网页的用户消息提供增强气泡、Token 明细和原生图片预览。",
+    "pluginId": "paseo-user-message-style",
+    "requirement": "Paseo 0.18.0 或以上"
+  }
+]

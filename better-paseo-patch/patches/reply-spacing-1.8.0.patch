@@ -1,0 +1,53 @@
+--- a/client/web.ts
++++ b/client/web.ts
+@@ -7,8 +7,23 @@
+ } from "./ui/preview-frame";
+ import { SELECTION_BAR_SELECTOR } from "./components/selection-actions";
+ import { DESKTOP_OVERLAY } from "./ui/tokens/motion";
+-import { radiusV2 } from "./components/theme-tokens";
++import { radiusV2, space } from "./components/theme-tokens";
+ import { hasActiveDetailsKeyboard } from "./details/keyboard";
++
++export function installReplyFooterSpacing(): () => void {
++  if (Platform.OS !== "web" || typeof document === "undefined") return () => {};
++  const row = "[data-history-row-id]";
++  const reply = `${row}[data-history-row-id^="better-paseo/"]:has([data-bctlkind="assistant_message"])`;
++  const footer = `${row}:has([data-testid="turn-footer"])`;
++  const user = `${row}:has([data-testid="user-message"], [data-bctlkind="user_message"])`;
++  const style = document.createElement("style");
++  // 用户消息的内边距计入时间线行高，保留经过底栏占位的间距。
++  style.textContent = `
++    [data-testid="agent-chat-scroll"] :is(${reply}, ${reply} + ${footer}) + ${user} { padding-top: ${space.lg}px !important; }
++  `;
++  document.head.appendChild(style);
++  return () => style.remove();
++}
+ 
+ /** Device-only plugin preferences; these never pass through the daemon's settings API. */
+ export function readDevicePreference(key: string): string | null {
+--- a/index.client.tsx
++++ b/index.client.tsx
+@@ -5,6 +5,7 @@
+ import { removeEmbeddedFonts, setEmbeddedFontLoader } from "./client/components/embed-fonts";
+ import { installChatFind } from "./client/components/chat-find";
+ import { installPointerFocusRing } from "./client/components/focus-ring";
++import { installReplyFooterSpacing } from "./client/web";
+ import { extractPromptImages } from "./client/prompt-images";
+ import { getEnhancerPreferences } from "./client/preferences";
+ import { followPreference } from "./client/state/follow-preference";
+@@ -70,6 +71,7 @@
+   setMarkLoader((ids) => client.rpc(markBitmapsRpc, { ids }).then((result) => result.bitmaps));
+   // Paseo's Ctrl+F cannot reveal rows this plugin draws; this bar can.
+   const removeChatFind = followChat(installChatFind);
++  const removeReplyFooterSpacing = followChat(installReplyFooterSpacing);
+   // A clicked row, chip or button keeps no focus ring; Tab focus does.
+   const removeFocusRing = installPointerFocusRing();
+ 
+@@ -335,6 +337,7 @@
+     setMarkLoader(null);
+     removeFocusRing();
+     removeChatFind();
++    removeReplyFooterSpacing();
+     removeNotificationTransformer();
+     removeToolTransformer();
+     removeCompactionTransformer();
