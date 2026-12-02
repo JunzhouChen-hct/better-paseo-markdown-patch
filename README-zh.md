@@ -19,7 +19,7 @@ Better Paseo Patch 用来管理官方 Better Paseo 的补丁。在 Paseo 的「�
 需要 Paseo 0.18 或以上、Node.js 22 或以上，以及已安装的官方 Better Paseo。在 Paseo 守护进程所在机器上执行下面的命令。
 
 ```bash
-paseo plugin install github:JunzhouChen-hct/better-paseo-patch:better-paseo-patch --ref markdown-patch
+paseo plugin install github:JunzhouChen-hct/better-paseo-patch:better-paseo-patch
 ```
 
 ### 公式补丁依赖
@@ -27,7 +27,7 @@ paseo plugin install github:JunzhouChen-hct/better-paseo-patch:better-paseo-patc
 如果要应用 LaTeX 公式补丁，再安装公式源码依赖。安装完成后可以停用该依赖插件，补丁管理器会继续复用它的源码。
 
 ```bash
-paseo plugin install github:JunzhouChen-hct/better-paseo-patch --ref markdown-patch
+paseo plugin install github:JunzhouChen-hct/better-paseo-patch
 paseo plugin disable better-paseo-markdown-patch
 ```
 
