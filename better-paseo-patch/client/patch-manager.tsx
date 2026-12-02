@@ -1,13 +1,12 @@
 import { useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Switch, Text, View } from "react-native";
-import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
+import type { RpcOutput } from "@getpaseo/plugin";
 import { type PluginSurfaceProps, useRpc } from "@getpaseo/plugin/client";
 import { Icon, SettingsCard, SettingsRow, SettingsSection, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { checkPatches, runPatch } from "../shared/patches-rpc";
+import { checkPatches, type PatchAction, runPatch } from "../shared/patches-rpc";
 
 type Patch = RpcOutput<typeof checkPatches>["patches"][number];
-type Operation = RpcInput<typeof runPatch>;
 type Colors = PluginSurfaceProps["theme"]["colors"];
 type Tone = "statusSuccess" | "statusWarning" | "statusDanger";
 type Status = { icon: string; label: string; tone: Tone };
@@ -17,6 +16,12 @@ const actions = {
   retry: { label: "重新应用", action: "apply", tone: "statusWarning" },
   restore: { label: "回退", action: "restore", tone: "statusDanger" },
 } as const;
+
+function selectableAction(patch: Patch) {
+  if (patch.kind !== "source" || !patch.compatible) return;
+  if (patch.state === "applied") return actions.restore;
+  return patch.state === "unapplied" ? actions.apply : actions.retry;
+}
 
 function patchStatus(patch: Patch, installedRevision: string | null, checkFailed: boolean, operationFailed: boolean): Status | undefined {
   if (patch.kind === "plugin") {
@@ -33,6 +38,7 @@ function patchStatus(patch: Patch, installedRevision: string | null, checkFailed
       : installedRevision === patch.revision ? "官方 Better Paseo 未启用" : "版本不适配";
     return { icon: "X", label, tone: "statusDanger" };
   }
+  if (patch.state === "outdated") return { icon: "CircleAlert", label: "补丁可以更新", tone: "statusWarning" };
   if (checkFailed || patch.state === "overwritten" || patch.state === "changed" || operationFailed) {
     const label = checkFailed ? "状态检查失败" : patch.state === "overwritten" ? "补丁已被覆盖"
       : patch.state === "changed" ? "补丁文件有改动" : "操作失败";
@@ -47,30 +53,26 @@ function versionLabel(version: string | null, revision: string | null) {
 
 interface PatchCardProps {
   patch: Patch;
-  installedVersion: string | null;
   installedRevision: string | null;
   colors: Colors;
   disabled: boolean;
-  pendingAction?: Operation["action"];
+  selected: boolean;
+  pendingAction?: PatchAction["action"];
   checkError: Error | null;
   requestError?: string;
-  onAction(action: Operation["action"]): void;
+  onSelect(action: PatchAction["action"]): void;
+  onTogglePlugin(action: PatchAction["action"]): void;
 }
 
-function PatchCard({ patch, installedVersion, installedRevision, colors, disabled, pendingAction, checkError, requestError, onAction }: PatchCardProps) {
+function PatchCard({ patch, installedRevision, colors, disabled, selected, pendingAction, checkError, requestError, onSelect, onTogglePlugin }: PatchCardProps) {
   const [expanded, setExpanded] = useState(false);
   const toast = useToast();
   const running = pendingAction ?? (patch.result?.outcome === "running" ? patch.result.action : undefined);
   const operationFailed = !!requestError || patch.result?.outcome === "failure";
   const status = patchStatus(patch, installedRevision, !!checkError, operationFailed);
   const detail = checkError?.message ?? requestError ?? patch.result?.detail;
-  const action = patch.kind === "source" && patch.compatible
-    ? actions[patch.state === "applied" && !checkError ? "restore" : status?.tone === "statusWarning" ? "retry" : "apply"]
-    : undefined;
-  const versions = patch.kind === "source" ? [
-    { label: "适配版本", value: versionLabel(patch.version, patch.revision) },
-    { label: "当前安装的 Better Paseo", value: versionLabel(installedVersion, installedRevision) || "未安装" },
-  ] : [{ label: "适配版本", value: patch.requirement }];
+  const action = selectableAction(patch);
+  const version = patch.kind === "source" ? versionLabel(patch.version, patch.revision) : patch.requirement;
   const statusLabel = running ? "正在执行" : status?.label;
 
   return (
@@ -95,26 +97,23 @@ function PatchCard({ patch, installedVersion, installedRevision, colors, disable
         ) : null}
         {patch.kind === "plugin" ? (
           <Switch value={patch.enabled} disabled={disabled || patch.state === "missing"}
-            accessibilityLabel={`启用 ${patch.title}`} onValueChange={(enabled) => onAction(enabled ? "apply" : "restore")}
+            accessibilityLabel={`启用 ${patch.title}`} onValueChange={(enabled) => onTogglePlugin(enabled ? "apply" : "restore")}
             testID={`patch-toggle-${patch.id}`} trackColor={{ false: colors.surface2, true: colors.accent }} />
         ) : action ? (
-          <Pressable accessibilityRole="button" disabled={disabled} onPress={() => onAction(action.action)}
-            testID={`patch-action-${patch.id}`} style={({ pressed }) => [styles.action, { borderColor: colors[action.tone] },
-              (pressed || disabled) && styles.pressed]}>
-            <Text style={[styles.actionText, { color: colors[action.tone] }]}>
-              {running === "restore" ? "回退中…" : running ? "应用中…" : action.label}
-            </Text>
+          <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: selected, disabled }}
+            accessibilityLabel={`${action.label} ${patch.title}`} disabled={disabled} onPress={() => onSelect(action.action)}
+            testID={`patch-select-${patch.id}`} style={({ pressed }) => [styles.selection, pressed && styles.pressed]}>
+            {selected && <Text style={[styles.description, { color: colors[action.tone] }]}>{action.label}</Text>}
+            <View style={[styles.checkbox, { borderColor: selected ? colors.accent : colors.foregroundMuted }]}>
+              {selected && <Icon name="Check" size={14} color={colors.accent} />}
+            </View>
           </Pressable>
         ) : null}
       </View>
       {expanded && (
-        <View style={styles.versions} testID={`patch-versions-${patch.id}`}>
-          {versions.map(({ label, value }) => (
-            <View key={label} style={styles.version}>
-              <Text style={[styles.description, { color: colors.foregroundMuted }]}>{label}</Text>
-              <Text style={[styles.versionValue, { color: colors.foreground }]} selectable>{value}</Text>
-            </View>
-          ))}
+        <View style={styles.versionDetails} testID={`patch-versions-${patch.id}`}>
+          <Text style={[styles.description, { color: colors.foregroundMuted }]}>适配版本</Text>
+          <Text style={[styles.versionValue, { color: colors.foreground }]} selectable>{version}</Text>
         </View>
       )}
     </SettingsCard>
@@ -125,6 +124,7 @@ export function PatchSettings({ theme: { colors }, host }: PluginSurfaceProps) {
   const check = useRpc(checkPatches);
   const run = useRpc(runPatch);
   const toast = useToast();
+  const [selection, setSelection] = useState<Record<string, PatchAction["action"]>>({});
   const inventory = useQuery({
     queryKey: ["better-paseo-patches", host.id],
     queryFn: () => check({}),
@@ -132,14 +132,28 @@ export function PatchSettings({ theme: { colors }, host }: PluginSurfaceProps) {
     retry: false,
   });
   const operation = useMutation({
-    mutationFn: async (input: Operation) => {
-      const reply = await run(input);
-      if (!reply.accepted) throw new Error(reply.reason ?? "无法执行这项操作。");
+    mutationFn: async (operations: PatchAction[]) => {
+      const reply = await run({ operations });
+      if (!reply.accepted) throw new Error(reply.reason ?? "无法执行所选操作。");
     },
+    onSuccess: (_, operations) => setSelection((current) => {
+      const next = { ...current };
+      for (const { id } of operations) delete next[`${host.id}/${id}`];
+      return next;
+    }),
     onError: (error) => toast.error(error.message),
     onSettled: async () => { await inventory.refetch(); },
   });
   const active = inventory.data?.patches.some((patch) => patch.result?.outcome === "running") || operation.isPending;
+  const selected = inventory.data?.patches.flatMap((patch) => {
+    const action = selectableAction(patch);
+    return action && action.action === selection[`${host.id}/${patch.id}`] ? [{ id: patch.id, action: action.action }] : [];
+  }) ?? [];
+  const hasApply = selected.some(({ action }) => action === "apply");
+  const hasRestore = selected.some(({ action }) => action === "restore");
+  const batchLabel = hasRestore ? (hasApply ? "应用与回退" : "回退选中") : "应用选中";
+  const batchColor = hasRestore ? (hasApply ? colors.accent : colors.statusDanger) : colors.statusSuccess;
+  const batchDisabled = !!active || !!inventory.error || selected.length === 0;
   const checkButton = (
     <Pressable accessibilityRole="button" disabled={inventory.isFetching} onPress={() => { void inventory.refetch(); }}
       testID="patch-check-all" style={styles.check}>
@@ -154,12 +168,36 @@ export function PatchSettings({ theme: { colors }, host }: PluginSurfaceProps) {
       {!inventory.data && (inventory.error ? (
         <SettingsCard><SettingsRow label="状态检查失败" error={inventory.error.message} /></SettingsCard>
       ) : <ActivityIndicator color={colors.foregroundMuted} accessibilityLabel="正在检查补丁" />)}
+      {inventory.data && (
+        <View style={styles.toolbar}>
+          <View style={styles.copy} testID="patch-installed-version">
+            <Text style={[styles.description, { color: colors.foregroundMuted }]}>当前安装的 Better Paseo</Text>
+            <Text style={[styles.versionValue, { color: colors.foreground }]} selectable>
+              {versionLabel(inventory.data.installedVersion, inventory.data.installedRevision) || "未安装"}
+            </Text>
+          </View>
+          <Pressable accessibilityRole="button" disabled={batchDisabled} onPress={() => operation.mutate(selected)}
+            testID="patch-batch-action" style={({ pressed }) => [styles.action, { borderColor: batchColor },
+              (pressed || batchDisabled) && styles.pressed]}>
+            <Text style={[styles.actionText, { color: batchColor }]}>
+              {active ? "处理中…" : `${batchLabel}${selected.length ? `（${selected.length}）` : ""}`}
+            </Text>
+          </Pressable>
+        </View>
+      )}
       {inventory.data?.patches.map((patch) => (
-        <PatchCard key={`${host.id}/${patch.id}`} patch={patch} installedVersion={inventory.data.installedVersion}
-          installedRevision={inventory.data.installedRevision} colors={colors} disabled={!!active} checkError={inventory.error}
-          pendingAction={operation.isPending && operation.variables?.id === patch.id ? operation.variables.action : undefined}
-          requestError={operation.variables?.id === patch.id ? operation.error?.message : undefined}
-          onAction={(action) => operation.mutate({ id: patch.id, action })} />
+        <PatchCard key={`${host.id}/${patch.id}`} patch={patch} installedRevision={inventory.data.installedRevision}
+          colors={colors} disabled={!!active || !!inventory.error} checkError={inventory.error}
+          selected={selected.some(({ id }) => id === patch.id)}
+          pendingAction={operation.isPending ? operation.variables?.find(({ id }) => id === patch.id)?.action : undefined}
+          requestError={operation.variables?.some(({ id }) => id === patch.id) ? operation.error?.message : undefined}
+          onSelect={(action) => setSelection((current) => {
+            const key = `${host.id}/${patch.id}`;
+            const next = { ...current, [key]: action };
+            if (current[key] === action) delete next[key];
+            return next;
+          })}
+          onTogglePlugin={(action) => operation.mutate([{ id: patch.id, action }])} />
       ))}
     </SettingsSection>
   );
@@ -172,11 +210,13 @@ const styles = StyleSheet.create({
   title: { fontSize: 15, fontWeight: "500" },
   description: { fontSize: 12, lineHeight: 17 },
   status: { minWidth: 24, minHeight: 34, alignItems: "center", justifyContent: "center" },
+  toolbar: { flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 4, paddingBottom: 4 },
+  selection: { minWidth: 36, minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6 },
+  checkbox: { width: 19, height: 19, borderWidth: 1, borderRadius: 4, alignItems: "center", justifyContent: "center" },
   action: { minWidth: 72, minHeight: 36, paddingHorizontal: 10, borderWidth: 1, borderRadius: 8, alignItems: "center", justifyContent: "center" },
   actionText: { fontSize: 13, fontWeight: "600" },
   pressed: { opacity: 0.55 },
-  versions: { flexDirection: "row", flexWrap: "wrap", columnGap: 24, rowGap: 8, paddingVertical: 12, paddingLeft: 38, paddingRight: 14 },
-  version: { minWidth: 128, flexGrow: 1, gap: 3 },
+  versionDetails: { gap: 3, paddingVertical: 12, paddingLeft: 38, paddingRight: 14 },
   versionValue: { fontSize: 13 },
   check: { minHeight: 36, paddingHorizontal: 8, justifyContent: "center" },
 });

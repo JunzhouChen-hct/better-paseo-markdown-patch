@@ -1,13 +1,139 @@
+diff --git a/client/components/turn-footer.tsx b/client/components/turn-footer.tsx
+index e7d9fed..e02d81c 100644
+--- a/client/components/turn-footer.tsx
++++ b/client/components/turn-footer.tsx
+@@ -69,9 +69,10 @@ interface AssistantFooterProps {
+    * the footer. Null on older hosts and in previews.
+    */
+   hostFooter?: { spaceAbove: number } | null;
++  spaceBeforePrompt?: boolean;
+ }
+ 
+-export function AssistantFooter({ text, at, agentName, modelId, modelName, thinkingLabel, durationMs, startedAt, usage, tokens, translation, compact = false, hostFooter = null }: AssistantFooterProps) {
++export function AssistantFooter({ text, at, agentName, modelId, modelName, thinkingLabel, durationMs, startedAt, usage, tokens, translation, compact = false, hostFooter = null, spaceBeforePrompt = false }: AssistantFooterProps) {
+   // The shared copy path (plan §3.8): a check for 1.2 s on success, a toast
+   // on failure, and no timer left running after unmount.
+   const { copied, copy } = useCopy();
+@@ -110,6 +111,8 @@ export function AssistantFooter({ text, at, agentName, modelId, modelName, think
+     if (modelId) void modelCopy.copy(modelId, { label: "Copy model name" });
+   }, [modelId, modelCopy.copy]);
+   const handleCopy = useCallback(() => void copy(text, { label: "Copy reply" }), [copy, text]);
++  const footerGap = hostFooter && hostFooter.spaceAbove > 0 ? HOST_FOOTER_GAP - hostFooter.spaceAbove : space.lg;
++  const bottomMargin = footerGap - gap.correction + (spaceBeforePrompt ? space.lg : 0);
+ 
+   const styles = useMemo(
+     () =>
+@@ -124,7 +127,7 @@ export function AssistantFooter({ text, at, agentName, modelId, modelName, think
+           // Keep Copy clear of the composer in both desktop and compact layouts.
+           // Above the host's footer the row takes back the host's room instead,
+           // leaving the two rows `HOST_FOOTER_GAP` apart.
+-          marginBottom: (hostFooter && hostFooter.spaceAbove > 0 ? HOST_FOOTER_GAP - hostFooter.spaceAbove : space.lg) - gap.correction,
++          marginBottom: bottomMargin,
+           flexDirection: "row",
+           // A phone keeps one line and drops items instead (`fitOneLine`).
+           flexWrap: compact ? "nowrap" : "wrap",
+@@ -170,7 +173,7 @@ export function AssistantFooter({ text, at, agentName, modelId, modelName, think
+           ...unselectable,
+         },
+       }),
+-    [tokens, compact, hostFooter?.spaceAbove, gap.correction, lift],
++    [tokens, compact, bottomMargin, lift],
+   );
+ 
+   if (hosted && !(translation && canTranslate) && !modelName && startedAt == null) return null;
+diff --git a/client/live-renderers.tsx b/client/live-renderers.tsx
+index 604e4a7..47139ca 100644
+--- a/client/live-renderers.tsx
++++ b/client/live-renderers.tsx
+@@ -947,7 +947,9 @@ const TurnFooter = memo(function TurnFooter({
+   const timing = useTurnFooter(paseo, agentId, at.getTime(), text, running, streaming);
+   if (!timing) return null;
+   return <CompletedReplyFooter agentId={agentId} replyAt={at.getTime()} text={text} theme={theme} at={new Date(timing.completedAt)} tokens={tokens}
+-    compact={compact} durationMs={timing.durationMs} startedAt={timing.startedAt} usage={timing.usage} hostFooterBelow={timing.endsTurn} takenBack={takenBack} />;
++    compact={compact} durationMs={timing.durationMs} startedAt={timing.startedAt} usage={timing.usage}
++    hostFooterBelow={timing.endsTurn} takenBack={takenBack}
++    spaceBeforePrompt={Platform.OS !== "web" && timing.followedByPrompt === true} />;
+ });
+ 
+ /**
+@@ -967,7 +969,7 @@ function hostFooterSpace(takenBack: number): { spaceAbove: number } {
+ /** The host's footer hangs under a later row of the turn: nothing to take back. */
+ const HOST_FOOTER_ELSEWHERE = { spaceAbove: 0 };
+ 
+-function CompletedReplyFooter({ agentId, replyAt, text, at, theme, tokens, compact, durationMs, startedAt, usage, hostFooterBelow, takenBack }: {
++function CompletedReplyFooter({ agentId, replyAt, text, at, theme, tokens, compact, durationMs, startedAt, usage, hostFooterBelow, takenBack, spaceBeforePrompt }: {
+   agentId: string;
+   /** The reply row's timestamp, which its split rows share. */
+   replyAt: number;
+@@ -986,6 +988,7 @@ function CompletedReplyFooter({ agentId, replyAt, text, at, theme, tokens, compa
+    */
+   hostFooterBelow: boolean;
+   takenBack: number;
++  spaceBeforePrompt: boolean;
+ }) {
+   const agentName = useAgent(agentId, (agent) => agent.provider);
+   const workspaceId = useAgent(agentId, (agent) => agent.workspaceId);
+@@ -999,6 +1002,7 @@ function CompletedReplyFooter({ agentId, replyAt, text, at, theme, tokens, compa
+   return <AssistantFooter translation={translation} text={text} at={at} agentName={agentName} modelId={modelId} modelName={model.modelName}
+     thinkingLabel={model.thinkingLabel}
+     durationMs={durationMs} startedAt={startedAt} usage={usage} tokens={tokens} compact={compact}
++    spaceBeforePrompt={spaceBeforePrompt}
+     hostFooter={hostDraws ? hostFooterBelow ? hostFooterSpace(takenBack) : HOST_FOOTER_ELSEWHERE : null} />;
+ }
+ 
+diff --git a/client/state/turn-duration.ts b/client/state/turn-duration.ts
+index ab9c82e..f53089c 100644
+--- a/client/state/turn-duration.ts
++++ b/client/state/turn-duration.ts
+@@ -103,6 +103,8 @@ export interface CompletedTurnFooter {
+    * 0.17.5+) hangs right under it rather than under a later row of the turn.
+    */
+   endsTurn: boolean;
++  /** 完成回合后的第一条可见消息是用户提问。 */
++  followedByPrompt?: true;
+ }
+ 
+ export interface TurnFooterOptions {
+@@ -166,9 +168,13 @@ export function completedTurnFooters(
+       startedAt = recorded ?? (firstAt < completedAt ? firstAt : NaN);
+     }
+     const duration = completedAt - startedAt;
++    let next = end + 1;
++    while (next < entries.length && dropped?.(entries[next]!)) next++;
+     result.push({ ...(turnId ? { turnId } : {}), at, text: reply.item.text, completedAt,
+       startedAt: Number.isFinite(duration) && duration >= 0 ? startedAt : null,
+-      durationMs: Number.isFinite(duration) && duration >= 0 ? duration : null, endsTurn: hostFooterUnderReply(entries, replyIndex, dropped) });
++      durationMs: Number.isFinite(duration) && duration >= 0 ? duration : null,
++      endsTurn: hostFooterUnderReply(entries, replyIndex, dropped),
++      ...(entries[next]?.item.type === "user_message" ? { followedByPrompt: true as const } : {}) });
+   };
+   for (let index = 1; index < entries.length; index++) {
+     if (startsTurn(entries[index - 1]!, entries[index]!, marks)) {
+diff --git a/client/state/turn-footers.ts b/client/state/turn-footers.ts
+index 17bc29a..f310bc4 100644
+--- a/client/state/turn-footers.ts
++++ b/client/state/turn-footers.ts
+@@ -241,7 +241,7 @@ export function createTurnFooterStore(source: () => Timeline, loadRecorded?: (si
+       const previous = get(footer.at, footer.text);
+       const value = previous?.completedAt === footer.completedAt && previous.startedAt === footer.startedAt &&
+         previous.durationMs === footer.durationMs && previous.turnId === footer.turnId && previous.endsTurn === footer.endsTurn &&
+-        previous.usage === footer.usage ? previous : footer;
++        previous.followedByPrompt === footer.followedByPrompt && previous.usage === footer.usage ? previous : footer;
+       let at = next.get(footer.at);
+       if (!at) next.set(footer.at, at = new Map());
+       at.set(footer.text, value);
+diff --git a/client/web.ts b/client/web.ts
+index 6657db6..6d0c66c 100644
 --- a/client/web.ts
 +++ b/client/web.ts
-@@ -7,8 +7,23 @@
+@@ -7,9 +7,24 @@ import {
  } from "./ui/preview-frame";
  import { SELECTION_BAR_SELECTOR } from "./components/selection-actions";
  import { DESKTOP_OVERLAY } from "./ui/tokens/motion";
 -import { radiusV2 } from "./components/theme-tokens";
 +import { radiusV2, space } from "./components/theme-tokens";
  import { hasActiveDetailsKeyboard } from "./details/keyboard";
-+
+ 
 +export function installReplyFooterSpacing(): () => void {
 +  if (Platform.OS !== "web" || typeof document === "undefined") return () => {};
 +  const row = "[data-history-row-id]";
@@ -22,12 +148,48 @@
 +  document.head.appendChild(style);
 +  return () => style.remove();
 +}
- 
++
  /** Device-only plugin preferences; these never pass through the daemon's settings API. */
  export function readDevicePreference(key: string): string | null {
+   if (Platform.OS !== "web") throw new Error("Web device storage called on native");
+diff --git a/test/unit/turn-footers.test.ts b/test/unit/turn-footers.test.ts
+index 9741219..d6fe0c4 100644
+--- a/test/unit/turn-footers.test.ts
++++ b/test/unit/turn-footers.test.ts
+@@ -24,8 +24,9 @@ function setup(initial = turns(), loadRecorded?: (since: number) => Promise<Reco
+ 
+ describe("completed turn footers", () => {
+   it("selects one final AI reply per completed turn", () => {
+-    expect(completedTurnFooters(turns(), false, null).map((row) => [row.text, row.startedAt, row.completedAt, row.durationMs]))
+-      .toEqual([["first", 1000, 3000, 2000], ["second", 4000, 5000, 1000]]);
++    expect(completedTurnFooters(turns(), false, null)
++      .map((row) => [row.text, row.startedAt, row.completedAt, row.durationMs, row.followedByPrompt === true]))
++      .toEqual([["first", 1000, 3000, 2000, true], ["second", 4000, 5000, 1000, false]]);
+   });
+ 
+   it("keeps previous footers while a new turn runs, including before its first item arrives", () => {
+@@ -357,6 +358,7 @@ describe("shared turn footer timeline", () => {
+     const second = store.get(5000, "second");
+     expect(first?.durationMs).toBe(2000);
+     expect(second?.durationMs).toBe(1000);
++    expect(second?.followedByPrompt).toBeUndefined();
+     expect(store.get(2000, "intermediate")).toBeNull();
+     expect(refetch).toHaveBeenCalledTimes(1);
+     expect(refetch).toHaveBeenCalledWith({ direction: "tail", projection: "projected", limit: 50 });
+@@ -366,7 +368,7 @@ describe("shared turn footer timeline", () => {
+     expect(store.get(3000, "first")).toBe(first);
+     await store.refresh();
+     expect(store.get(3000, "first")).toBe(first);
+-    expect(store.get(5000, "second")).toBe(second);
++    expect(store.get(5000, "second")).toEqual({ ...second, followedByPrompt: true });
+     expect(store.get(7000, "working")).toBeNull();
+     const count = refetch.mock.calls.length;
+     emit({ type: "timeline", provider: "codex", item: { type: "assistant_message", text: "chunk" } });
+diff --git a/index.client.tsx b/index.client.tsx
+index 414025c..1dc014e 100644
 --- a/index.client.tsx
 +++ b/index.client.tsx
-@@ -5,6 +5,7 @@
+@@ -5,6 +5,7 @@ import { PluginUpdateIndicator } from "./client/plugin-update-indicator";
  import { removeEmbeddedFonts, setEmbeddedFontLoader } from "./client/components/embed-fonts";
  import { installChatFind } from "./client/components/chat-find";
  import { installPointerFocusRing } from "./client/components/focus-ring";
@@ -35,7 +197,7 @@
  import { extractPromptImages } from "./client/prompt-images";
  import { getEnhancerPreferences } from "./client/preferences";
  import { followPreference } from "./client/state/follow-preference";
-@@ -70,6 +71,7 @@
+@@ -70,6 +71,7 @@ export default function contribute(client: PluginClientContext) {
    setMarkLoader((ids) => client.rpc(markBitmapsRpc, { ids }).then((result) => result.bitmaps));
    // Paseo's Ctrl+F cannot reveal rows this plugin draws; this bar can.
    const removeChatFind = followChat(installChatFind);
@@ -43,7 +205,7 @@
    // A clicked row, chip or button keeps no focus ring; Tab focus does.
    const removeFocusRing = installPointerFocusRing();
  
-@@ -335,6 +337,7 @@
+@@ -335,6 +337,7 @@ export default function contribute(client: PluginClientContext) {
      setMarkLoader(null);
      removeFocusRing();
      removeChatFind();

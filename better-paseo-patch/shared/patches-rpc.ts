@@ -3,7 +3,8 @@ import { z } from "zod";
 
 const patchId = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/);
 const operation = z.enum(["apply", "restore"]);
-export const patchActionInput = z.object({ id: patchId, action: operation }).strict();
+const patchActionInput = z.object({ id: patchId, action: operation }).strict();
+export type PatchAction = z.infer<typeof patchActionInput>;
 export const patchResult = z.object({
   action: operation,
   outcome: z.enum(["running", "success", "failure"]),
@@ -15,7 +16,7 @@ const patchInfo = z.object({
 const sourceEntry = patchInfo.extend({
   kind: z.literal("source"),
   version: z.string(), revision: z.string(), compatible: z.boolean(),
-  state: z.enum(["applied", "unapplied", "overwritten", "changed"]),
+  state: z.enum(["applied", "unapplied", "overwritten", "changed", "outdated"]),
 });
 const pluginEntry = patchInfo.extend({
   kind: z.literal("plugin"),
@@ -34,6 +35,7 @@ export const checkPatches = defineRpc({
 });
 
 export const runPatch = defineRpc({
-  name: "patches.run", input: patchActionInput,
+  name: "patches.run",
+  input: z.union([patchActionInput, z.object({ operations: z.array(patchActionInput).min(1).max(64) }).strict()]),
   output: z.object({ accepted: z.boolean(), reason: z.string().max(350).nullable() }),
 });

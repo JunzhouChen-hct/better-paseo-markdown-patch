@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { execCommand, type PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
-import { checkPatches, patchInventory, patchResult, runPatch } from "../shared/patches-rpc";
+import { checkPatches, type PatchAction, patchInventory, patchResult, runPatch } from "../shared/patches-rpc";
 
 const installId = "better-paseo-patch";
 const resultsSchema = z.record(z.string(), patchResult);
@@ -27,7 +27,7 @@ export function registerPatchManager(server: PluginServerContext): () => Promise
   const env = { ...process.env, PASEO_HOME: home, PASEO_CLI: cli,
     ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: "1" } : {}) };
   let scriptPath: Promise<string> | undefined;
-  let pending: { id: string; action: Result["action"] } | undefined;
+  let pending: PatchAction[] | undefined;
   let results: Record<string, Result> = {};
   let loaded: Promise<void> | undefined;
 
@@ -54,34 +54,43 @@ export function registerPatchManager(server: PluginServerContext): () => Promise
   server.handle(checkPatches, async () => {
     await loadResults();
     const inventory = await inspect();
-    return { ...inventory, patches: inventory.patches.map((patch) => ({ ...patch,
-      result: pending?.id === patch.id ? { action: pending.action, outcome: "running" as const, detail: null } : results[patch.id] ?? null,
-    })) };
+    return { ...inventory, patches: inventory.patches.map((patch) => {
+      const operation = pending?.find((entry) => entry.id === patch.id);
+      return { ...patch, result: operation ? { action: operation.action, outcome: "running" as const, detail: null } : results[patch.id] ?? null };
+    }) };
   });
 
-  server.handle(runPatch, async (operation) => {
+  server.handle(runPatch, async (input) => {
     if (pending) return { accepted: false, reason: "另一项补丁操作正在执行。" };
-    pending = operation;
+    const operations = "operations" in input ? input.operations : [input];
+    if (new Set(operations.map(({ id }) => id)).size !== operations.length) {
+      return { accepted: false, reason: "同一个补丁只能选择一次。" };
+    }
+    pending = operations;
     let started = false;
     try {
       await loadResults();
-      const patch = (await inspect()).patches.find((entry) => entry.id === operation.id);
-      if (!patch) return { accepted: false, reason: "找不到此补丁。" };
-      if (patch.kind === "plugin") {
-        if (patch.state === "missing") return { accepted: false, reason: "请先安装此插件。" };
-      } else {
-        if (operation.action === "apply" && !patch.compatible) return { accepted: false, reason: "当前 Better Paseo 版本不可应用此补丁。" };
-        if (operation.action === "restore" && patch.state !== "applied" && patch.state !== "changed") {
-          return { accepted: false, reason: "当前安装没有这项补丁可回退。" };
+      const { patches } = await inspect();
+      for (const { id, action } of operations) {
+        const patch = patches.find((entry) => entry.id === id);
+        if (!patch) return { accepted: false, reason: "找不到此补丁。" };
+        if (patch.kind === "plugin") {
+          if (operations.length > 1) return { accepted: false, reason: "独立插件需要单独启停。" };
+          if (patch.state === "missing") return { accepted: false, reason: "请先安装此插件。" };
+        } else {
+          if (action === "apply" && !patch.compatible) return { accepted: false, reason: "当前 Better Paseo 版本不可应用此补丁。" };
+          if (action === "restore" && patch.state !== "applied" && patch.state !== "changed" && patch.state !== "outdated") {
+            return { accepted: false, reason: "当前安装没有这项补丁可回退。" };
+          }
         }
       }
       const entry = await script();
       started = true;
-      void execCommand(process.execPath, [entry, operation.action, operation.id], { env, maxBuffer: 4 * 1024 * 1024 }).then(
-        () => ({ action: operation.action, outcome: "success" as const, detail: null }),
-        (error: unknown) => ({ action: operation.action, outcome: "failure" as const, detail: detailFrom(error) }),
+      void execCommand(process.execPath, [entry, "change", JSON.stringify(operations)], { env, maxBuffer: 4 * 1024 * 1024 }).then(
+        () => ({ outcome: "success" as const, detail: null }),
+        (error: unknown) => ({ outcome: "failure" as const, detail: detailFrom(error) }),
       ).then(async (result) => {
-        results[operation.id] = result;
+        for (const { id, action } of operations) results[id] = { ...result, action };
         await mkdir(stateDir, { recursive: true, mode: 0o700 });
         const temp = `${resultFile}.${process.pid}.tmp`;
         await writeFile(temp, JSON.stringify(results), { mode: 0o600 });
