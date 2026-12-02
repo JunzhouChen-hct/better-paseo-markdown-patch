@@ -19,6 +19,7 @@ import { HOST_ITEM_GAP, deriveTodoActivities, todoTaskStatus, useLatestTodoItems
 import { grokTodoItems } from "./tools/activity";
 import { UserMessage } from "./components/user-message";
 import { itemRootFont } from "./components/host-font-escape";
+import { REPLY_SEARCH_TEST_ID } from "./components/chat-find";
 import { pluginRoot } from "./components/focus-ring";
 import { promptAnchorIds, promptAnchorMarker } from "./components/prompt-anchor";
 import { surfaceProps } from "./components/view-props";
@@ -644,7 +645,7 @@ function AssistantBlockRenderer({ item, theme, layout, agentId, timestamp, inlin
   const imagePaths = useMemo(() => item.data.imagePaths ?? replyImagePaths(shown, codex), [item.data.imagePaths, shown, codex]);
   if (wholeShown) return null;
   const codexDirectives = codex;
-  return <View {...surfaceProps(itemRootFont(preferences.uiFont), pluginRoot)} {...probe.viewProps}
+  return <View testID={REPLY_SEARCH_TEST_ID} {...surfaceProps(itemRootFont(preferences.uiFont), pluginRoot)} {...probe.viewProps}
     style={assistantBlockStyles.continuation}>
     {probe.node}
     <SelectionTranslationScope agentId={agentId} kind="assistant_message" streaming={item.data.phase === "streaming"}>
@@ -750,6 +751,7 @@ function LiveAssistantMessageRenderer({
   return (
     <View
       ref={rootRef}
+      testID={REPLY_SEARCH_TEST_ID}
       {...surfaceProps(itemRootFont(preferences.uiFont), pluginRoot)}
       {...probe.viewProps}
       style={

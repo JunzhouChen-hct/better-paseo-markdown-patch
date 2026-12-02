@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { assistantRows, hasBrowserPromptFence, hasUiFence } from "./client/assistant-transform";
+import { installChatFind } from "./client/components/chat-find";
 import { removeEmbeddedFonts, setEmbeddedFontLoader } from "./client/components/embed-fonts";
 import { setMarkLoader } from "./client/components/marks";
 import { externalHistoryRows } from "./client/external-history";
@@ -93,6 +94,7 @@ export default function contribute(client: PluginClientContext) {
     },
   });
   refreshSettings();
+  const removeChatFind = installChatFind();
   const removeReplyFooterSpacing = installReplyFooterSpacing();
   return () => {
     readId++;
@@ -102,6 +104,7 @@ export default function contribute(client: PluginClientContext) {
     removeTransformer();
     removeAssistantRenderer();
     removeToolRenderer();
+    removeChatFind();
     removeReplyFooterSpacing();
     setEmbeddedFontLoader(null);
     removeEmbeddedFonts();

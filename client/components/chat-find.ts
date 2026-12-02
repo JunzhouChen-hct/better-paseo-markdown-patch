@@ -1,12 +1,12 @@
 import { PLUGIN_ROOT_ATTRIBUTE } from "./focus-ring";
-import { getEnhancerPreferences } from "../preferences";
 import { radiusV2 } from "./theme-tokens";
 
-const STYLE_ELEMENT_ID = "better-paseo-find-style";
-const BAR_ID = "better-paseo-find";
-const MATCHES = "better-paseo-find";
-const CURRENT = "better-paseo-find-current";
+const STYLE_ELEMENT_ID = "better-paseo-markdown-patch-find-style";
+const BAR_ID = "better-paseo-markdown-patch-find";
+const MATCHES = BAR_ID;
+const CURRENT = "better-paseo-markdown-patch-find-current";
 const CHAT = '[data-testid="agent-chat-scroll"]';
+export const REPLY_SEARCH_TEST_ID = "markdown-patch-reply";
 const IGNORED =
   'button, [role="button"], [aria-hidden="true"], input, textarea, svg, script, style';
 const BLOCK = "div, p, li, td, th, pre, h1, h2, h3, h4, h5, h6";
@@ -164,9 +164,7 @@ function findMatches(chat: HTMLElement, query: string): Range[] {
  * it. The host list is windowed: history the chat has not loaded is not in
  * the page and is not searched.
  *
- * Ctrl/Cmd+F is taken only while the plugin replaces prompts or replies, and
- * only when the focused or last-clicked element belongs to one chat, or only one
- * chat is on screen; otherwise the key reaches the host untouched. A no-op off web and where the CSS Highlight API is missing.
+ * 仅在含补丁回复的当前会话中接管 Ctrl/Cmd+F。
  */
 export function installChatFind(): () => void {
   if (typeof document === "undefined" || typeof CSS === "undefined" || !("highlights" in CSS)) {
@@ -286,17 +284,13 @@ export function installChatFind(): () => void {
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key.toLowerCase() !== "f" || !(event.ctrlKey || event.metaKey)) return;
     if (event.altKey || event.shiftKey) return;
-    // With both message replacements off, Paseo draws every prompt and reply and its own
-    // find, which also searches unloaded history, reaches them.
-    const { assistantMarkdown, enhancedUserBubble } = getEnhancerPreferences();
-    if (!assistantMarkdown && !enhancedUserBubble) return;
     const onScreen = visibleChats(document);
     const target = bar.contains(document.activeElement)
       ? chat
       : (chatFor(document.activeElement) ??
         chatFor(lastTarget) ??
         (onScreen.length === 1 ? (onScreen[0] ?? null) : null));
-    if (!target) return;
+    if (!target?.querySelector(`[data-testid="${REPLY_SEARCH_TEST_ID}"]`)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     chat = target;
