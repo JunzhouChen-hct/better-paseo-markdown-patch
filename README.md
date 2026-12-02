@@ -1,54 +1,34 @@
 # Better Paseo Patch
 
-[简体中文](README-zh.md)
+[English](README-en.md)
 
-## Source patch manager
+## 插件作用
 
-Use Better Paseo Patch to apply, check, and restore the LaTeX and reply-footer spacing patches for the official Better Paseo plugin. Disabling the manager restores its source patches from backup and reloads Better Paseo if it is enabled.
+Better Paseo Patch 用来管理官方 Better Paseo 的补丁。在 Paseo 的「设置 → 插件 → Better Paseo Patch」里，可以检查补丁状态、应用或回退补丁。停用管理器时，已应用的源码补丁会从备份自动回退。
 
-Keep **Plugin markdown for replies** enabled when using the manager's LaTeX patch. See the [patch manager installation and usage guide](better-paseo-patch/README.md).
+## 当前功能
 
-## Standalone Markdown renderer
+- **LaTeX 公式渲染** — 在桌面端、网页端和手机端的已完成回复中显示行内公式、块级公式和表格公式。
+- **回复底栏间距** — 在桌面端和网页端，为助手回复底栏和下一条用户消息留出间距。
+- **增强提问气泡** — 在桌面端和网页端提供自适应气泡、Token 明细和原生图片预览。管理器可以启停已单独安装的增强提问气泡插件。
 
-A separate Paseo plugin that adds LaTeX rendering to assistant replies. It uses the reply renderer from Better Paseo 1.8.0 and reads Better Paseo's display and translation preferences from the same daemon. Better Paseo can be updated independently. [Renderer baseline](https://github.com/RoundRedDot/better-paseo/tree/e1c0c35e729361fcd5d5bb125831808f4296f0ac)
+公式和间距补丁适配 Better Paseo 1.8.0（`e1c0c35e7293`）。
 
-### Install
+## 安装
 
-Requires Paseo 0.18 or later, Better Paseo, and Node.js 22 or later on the daemon host. When the daemon's Git client has access to this repository, install directly from Git.
+需要 Paseo 0.18 或以上、Node.js 22 或以上，以及已安装的官方 Better Paseo。在 Paseo 守护进程所在机器上执行下面的命令。
 
-```sh
+```bash
+paseo plugin install github:JunzhouChen-hct/better-paseo-patch:better-paseo-patch
+```
+
+### 公式补丁依赖
+
+如果要应用 LaTeX 公式补丁，再安装公式源码依赖。安装完成后可以停用该依赖插件，补丁管理器会继续复用它的源码。
+
+```bash
 paseo plugin install github:JunzhouChen-hct/better-paseo-patch
+paseo plugin disable better-paseo-markdown-patch
 ```
 
-For a directory installation, run these commands in the checkout on the daemon host.
-
-```sh
-npm ci --ignore-scripts
-npm run prepare:math
-npm run build:client
-npm run typecheck
-paseo plugin install "$PWD"
-```
-
-In **Settings → Plugins → Better Paseo**, turn off **Plugin markdown for replies** so the companion renders replies. Leave Better Paseo enabled for the Tasks board, activity rows, and settings.
-
-### Write formulas
-
-Use `$...$` or `\(...\)` for inline formulas, including table cells. Use `$$...$$`, `\[...\]` or a fenced `math` block for display formulas. The MathJax renderer and Chinese font run on the daemon. See [third-party notices](third-party/math/README.md) for the math implementation and licenses.
-
-Formulas render when the reply finishes. An incomplete or unsupported formula remains visible as LaTeX source.
-
-```latex
-$$\int_0^1 x^2\,dx = \frac{1}{3}$$
-```
-
-### Data and network access
-
-- The Paseo daemon serving the conversation typesets formula text with MathJax and resvg and returns a PNG to the client. Formula rendering requires no external service.
-- Translation is off by default. If enabled and requested, the selected text or reply goes to the translation service configured in Better Paseo.
-- Public-link title previews may request the destination page on hover. When Google favicons are enabled, Google's favicon service receives the linked site's hostname.
-- Better Paseo settings and translation credentials are read at runtime from the daemon's data directories.
-
-### Switch back
-
-Disable **Better Paseo Markdown Patch** and turn **Plugin markdown for replies** back on in Better Paseo. The companion tracks the reply-renderer baseline linked above until its own code is updated.
+保持官方 Better Paseo 的「回复使用插件 Markdown」开启，然后在补丁管理器里应用「LaTeX 公式渲染」。
