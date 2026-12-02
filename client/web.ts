@@ -14,11 +14,12 @@ export function installReplyFooterSpacing(): () => void {
   if (Platform.OS !== "web" || typeof document === "undefined") return () => {};
   const style = document.createElement("style");
   const row = "[data-history-row-id]";
-  // 无原生工具栏的回复行只有一个内容容器，直接与下一条用户消息相邻。
+  // 回复下方没有原生底栏时，为紧随的用户消息保留常规间距。
+  const reply = `${row}[data-plugin-row="true"]:not(:has([data-testid="turn-footer"]))`;
   style.textContent = `
-    [data-testid="agent-chat-scroll"] ${row}[data-plugin-row="true"]:has(+ ${row} [data-testid="user-message"])
-      > :only-child [data-replyfooterneedsroom="true"] {
-      margin-bottom: ${space.xs}px !important;
+    [data-testid="agent-chat-scroll"] ${reply}:has(+ ${row} [data-testid="user-message"])
+      [data-replyfooterneedsroom="true"] {
+      margin-bottom: ${space.lg}px !important;
     }
   `;
   document.head.appendChild(style);

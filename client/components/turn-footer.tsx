@@ -184,7 +184,7 @@ export function AssistantFooter({ text, at, agentName, modelId, modelName, think
         // The web integration test reads how far the measured gap moved the row: 0 while the model holds.
         {...(hostFooter ? { dataSet: {
           hostgapcorrection: String(gap.correction),
-          replyfooterneedsroom: bottomMargin < HOST_FOOTER_GAP ? "true" : undefined,
+          replyfooterneedsroom: bottomMargin < space.lg ? "true" : undefined,
         } } as object : {})}
         // No layout callback on a desktop row without the host's footer, which needs none.
         onLayout={compact || hostFooter ? (event: LayoutChangeEvent) => {
