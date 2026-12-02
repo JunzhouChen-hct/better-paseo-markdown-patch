@@ -2,28 +2,33 @@
 
 [English](README.md)
 
-## 源码补丁管理器
+## 插件作用
 
-Better Paseo Patch 可以检查、应用和回退官方 Better Paseo 的公式渲染和回复底栏间距补丁。停用管理器时，它会从备份回退源码补丁，并重载已启用的 Better Paseo。
+Better Paseo Patch 用来管理官方 Better Paseo 的补丁。在 Paseo 的「设置 → 插件 → Better Paseo Patch」里，可以检查补丁状态、应用或回退补丁。停用管理器时，已应用的源码补丁会从备份自动回退。
 
-使用管理器的公式补丁时，请开启官方 Better Paseo 的「回复使用插件 Markdown」。详见[补丁管理器安装和使用说明](better-paseo-patch/README-zh.md)。
+## 当前功能
 
-## 独立 Markdown 渲染插件
+- **LaTeX 公式渲染** — 在桌面端、网页端和手机端的已完成回复中显示行内公式、块级公式和表格公式。
+- **回复底栏间距** — 在桌面端和网页端，为助手回复底栏和下一条用户消息留出间距。
+- **增强提问气泡** — 在桌面端和网页端提供自适应气泡、Token 明细和原生图片预览。管理器可以启停已单独安装的增强提问气泡插件。
 
-适用于 Paseo 0.18 及以上。插件复用 [Better Paseo 1.8.0](https://github.com/RoundRedDot/better-paseo/tree/e1c0c35e729361fcd5d5bb125831808f4296f0ac) 的助手回复布局，回复结束后在本地排版 LaTeX。未闭合或无法排版的公式显示源码。
+公式和间距补丁适配 Better Paseo 1.8.0（`e1c0c35e7293`）。
 
-在 Paseo 守护进程所在机器上，用 Node.js 22 或以上版本进入本目录执行。
+## 安装
 
-```sh
-npm ci --ignore-scripts
-npm run prepare:math
-npm run build:client
-npm run typecheck
-paseo plugin install "$PWD"
+需要 Paseo 0.18 或以上、Node.js 22 或以上，以及已安装的官方 Better Paseo。在 Paseo 守护进程所在机器上执行下面的命令。
+
+```bash
+paseo plugin install github:JunzhouChen-hct/better-paseo-patch:better-paseo-patch --ref markdown-patch
 ```
 
-在 **设置 → 插件 → Better Paseo** 中关闭 **回复使用插件 Markdown**。继续启用 Better Paseo，以使用任务看板和工具卡片。新插件从同一守护进程读取 Better Paseo 的显示和翻译设置。
+### 公式补丁依赖
 
-行内公式用 `$...$` 或 `\(...\)`，表格单元格也支持。块级公式用 `$$...$$`、`\[...\]` 或 `math` 代码块。MathJax 和中文字体在守护进程端运行。公式实现及许可见[第三方说明](third-party/math/README.md)。
+如果要应用 LaTeX 公式补丁，再安装公式源码依赖。安装完成后可以停用该依赖插件，补丁管理器会继续复用它的源码。
 
-恢复原版回复渲染时，重新开启 **回复使用插件 Markdown** 并停用 **Better Paseo Markdown Patch**。独立插件的排版基于上述 Better Paseo 版本，原版升级后可继续单独使用。
+```bash
+paseo plugin install github:JunzhouChen-hct/better-paseo-patch --ref markdown-patch
+paseo plugin disable better-paseo-markdown-patch
+```
+
+保持官方 Better Paseo 的「回复使用插件 Markdown」开启，然后在补丁管理器里应用「LaTeX 公式渲染」。
