@@ -1,8 +1,8 @@
 {
   "name": "better-paseo-patch",
-  "version": "0.1.0",
+  "version": "1.8.1",
   "private": true,
-  "description": "Better Paseo reply Markdown with local LaTeX rendering",
+  "description": "Version-matched patch bundles for official Better Paseo",
   "license": "MIT",
   "packageManager": "npm@11.16.0",
   "scripts": {

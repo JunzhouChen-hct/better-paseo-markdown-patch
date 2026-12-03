@@ -1,7 +1,7 @@
 {
   "id": "better-paseo-patch",
   "name": "Better Paseo Patch",
-  "description": "Apply, inspect, and roll back source patches for official Better Paseo.",
+  "description": "Apply and roll back a version-matched patch bundle for official Better Paseo.",
   "requirements": {
     "paseo": ">=0.18.0"
   },

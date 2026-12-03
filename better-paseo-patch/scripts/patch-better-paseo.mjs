@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
@@ -19,10 +19,12 @@ const cli = process.env.PASEO_CLI || "paseo";
 const storage = path.join(home, "plugin-data", "better-paseo-patch", "source-patch");
 const backup = path.join(storage, "backup");
 const receiptFile = path.join(backup, "receipt.json");
-const artifacts = path.join(storage, "artifacts");
 const prebuilt = path.join(root, "prebuilt");
 const restoreRequest = path.join(storage, "restore-on-disable");
-const catalog = JSON.parse(await readFile(path.join(root, "patches", "catalog.json"), "utf8"));
+const retention = 5;
+const catalog = JSON.parse(await readFile(path.join(root, "patches", "catalog.json"), "utf8"))
+  .sort((a, b) => b.version.localeCompare(a.version, "en", { numeric: true }))
+  .slice(0, retention);
 const files = ["index.server.ts", "index.client.ts", "server/tasks-chunk.ts", "server/formula-support.ts"];
 const mathClient = [
   "client/components/markdown/inline-math-token.ts",
@@ -43,21 +45,16 @@ function paseo(...args) {
   return JSON.parse(execFileSync(cli, ["plugin", ...args, "--home", home, "--json"], { encoding: "utf8" }));
 }
 
-async function formulaSource(useInstalled = true) {
+async function formulaSource() {
   const parent = path.dirname(root);
-  const candidates = [parent, path.join(parent, formulaId)];
-  if (useInstalled) {
-    const renderer = paseo("ls").find((entry) => entry.id === formulaId);
-    if (renderer) candidates.splice(1, 0, renderer.path);
-  }
-  for (const candidate of candidates) {
+  for (const candidate of [parent, path.join(parent, formulaId)]) {
     const manifest = await readOptional(path.join(candidate, "paseo-plugin.json"));
     if (manifest && JSON.parse(manifest.toString()).id === formulaId &&
       [...mathClient, "server/math/register.ts"].every((file) => existsSync(path.join(candidate, file)))) {
       return realpath(candidate);
     }
   }
-  throw new Error("缺少 LaTeX 公式源码。请从完整仓库安装管理器，或在同一主机安装 Better Paseo Markdown Patch。");
+  throw new Error("缺少 LaTeX 公式源码。请在完整源码仓库中出包。");
 }
 
 async function findOfficial(plugins = paseo("ls")) {
@@ -110,41 +107,39 @@ async function writeFiles(directory, values) {
   }
 }
 
-async function compilePatch(official, work, selected, formulas) {
-  const archive = execFileSync("git", ["archive", official.revision], { cwd: official.directory, maxBuffer: 128 * 1024 * 1024 });
+const patchPath = ({ version }) => path.join(root, "patches", `better-paseo-${version}.patch`);
+const packedPath = (digest) => path.join(prebuilt, "files", `${digest}.gz`);
+const manifestPath = ({ version }) => path.join(prebuilt, "versions", `${version}.json`);
+
+async function compilePatch(directory, release, work, formulas) {
+  const archive = execFileSync("git", ["archive", release.revision], { cwd: directory, maxBuffer: 128 * 1024 * 1024 });
   execFileSync("tar", ["-xf", "-", "-C", work], { input: archive });
-  for (const patch of selected) {
-    try {
-      execFileSync("git", ["apply", path.join(root, "patches", patch.source)], { cwd: work });
-    } catch (error) {
-      throw new Error(`补丁「${patch.title}」与当前 Better Paseo 源码不匹配。`, { cause: error });
-    }
-  }
+  const packageJson = JSON.parse(await readFile(path.join(work, "package.json"), "utf8"));
+  if (packageJson.version !== release.version) throw new Error(`Better Paseo ${release.version} 版本与提交不匹配。`);
+  execFileSync("git", ["apply", patchPath(release)], { cwd: work });
   await symlink(path.join(root, "node_modules"), path.join(work, "node_modules"), "dir");
-  if (formulas) {
-    for (const name of mathClient) await cp(path.join(formulas, name), path.join(work, name));
-    const generated = path.join(formulas, mathGenerated);
-    await cp(path.join(formulas, mathServer), path.join(work, mathServer), {
-      recursive: true, filter: (source) => source !== generated,
-    });
-    await mkdir(path.dirname(path.join(work, mathFont)), { recursive: true });
-    await cp(path.join(formulas, mathFont), path.join(work, mathFont));
-    for (const script of ["server/math/prepare-wasm.mjs", "server/math/prepare-engine.mjs"]) {
-      execFileSync(process.execPath, [script], { cwd: work, stdio: "inherit" });
-    }
-    await writeFile(path.join(work, "server", "formula-support.ts"), 'export { default } from "./math/register";\n');
+  for (const name of mathClient) await cp(path.join(formulas, name), path.join(work, name));
+  const generated = path.join(formulas, mathGenerated);
+  await cp(path.join(formulas, mathServer), path.join(work, mathServer), {
+    recursive: true, filter: (source) => source !== generated,
+  });
+  await mkdir(path.dirname(path.join(work, mathFont)), { recursive: true });
+  await cp(path.join(formulas, mathFont), path.join(work, mathFont));
+  for (const script of ["server/math/prepare-wasm.mjs", "server/math/prepare-engine.mjs"]) {
+    execFileSync(process.execPath, [script], { cwd: work, stdio: "inherit" });
   }
+  await writeFile(path.join(work, "server", "formula-support.ts"), 'export { default } from "./math/register";\n');
   execFileSync(process.execPath, [path.join(root, "node_modules", "typescript", "bin", "tsc"), "--noEmit"], { cwd: work, stdio: "inherit" });
   execFileSync(process.execPath, ["scripts/build-client.mjs", "--out", ".formula-build"], { cwd: work, stdio: "inherit" });
-  const serverBundle = formulas ? await build({
+  const serverBundle = await build({
     absWorkingDir: work, entryPoints: ["server/math/register.ts"], platform: "node", format: "esm", target: "node22",
     bundle: true, minify: true, write: false, external: ["@getpaseo/plugin", "zod"],
-  }) : null;
+  });
   return [
     await readFile(path.join(work, files[0])),
     await readFile(path.join(work, ".formula-build", "index.client.ts")),
     await readFile(path.join(work, ".formula-build", "tasks-chunk.ts")),
-    serverBundle ? Buffer.from(serverBundle.outputFiles[0].contents) : null,
+    Buffer.from(serverBundle.outputFiles[0].contents),
   ];
 }
 
@@ -157,82 +152,85 @@ async function mathInputs(directory) {
   return Promise.all(sources.sort().map(async (name) => [name, hash(await readFile(path.join(directory, name)))]));
 }
 
-async function artifactKey(revision, selected, formulas) {
-  const lockHash = hash(await readOptional(path.join(root, "package-lock.json")));
-  const patches = await Promise.all(selected.map(async ({ id, source, patchVersion = 1 }) => [
-    id, patchVersion, hash(await readFile(path.join(root, "patches", source))),
-  ]));
-  const renderer = formulas ? await mathInputs(formulas) : null;
-  return hash(JSON.stringify([revision, lockHash, patches, renderer]));
+async function readManifest(release) {
+  const data = await readOptional(manifestPath(release));
+  if (!data) return null;
+  const manifest = JSON.parse(data.toString());
+  if (manifest.version !== release.version || manifest.revision !== release.revision ||
+      !Array.isArray(manifest.files) || manifest.files.length !== files.length ||
+      manifest.files.some((file) => !file || typeof file.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(file.sha256) ||
+        !Number.isSafeInteger(file.size) || file.size < 1 || file.size > maxArtifactSize)) {
+    throw new Error(`Better Paseo ${release.version} 补丁包清单无效。`);
+  }
+  return manifest;
 }
 
-const packedPath = (store, digest) => path.join(store, "files", `${digest}.gz`);
-const manifestPath = (store, key) => path.join(store, "combinations", `${key}.json`);
-
-async function readPackedFile(store, { sha256, size }) {
-  if (typeof sha256 !== "string" || !/^[a-f0-9]{64}$/.test(sha256) ||
-    !Number.isSafeInteger(size) || size < 1 || size > maxArtifactSize) throw new Error("Invalid Better Paseo artifact.");
-  const packed = await readOptional(packedPath(store, sha256));
-  if (!packed) throw new Error("Better Paseo artifact is missing.");
+async function readPackedFile({ sha256, size }) {
+  const packed = await readOptional(packedPath(sha256));
+  if (!packed) throw new Error("缺少补丁包文件。");
   const contents = await decompress(packed, { maxOutputLength: size });
-  if (contents.length !== size || hash(contents) !== sha256) throw new Error("Invalid Better Paseo artifact checksum.");
+  if (contents.length !== size || hash(contents) !== sha256) throw new Error("补丁包校验失败。");
   return contents;
 }
 
-async function readArtifacts(store, key) {
-  try {
-    const manifest = JSON.parse(await readFile(manifestPath(store, key), "utf8"));
-    if (!Array.isArray(manifest) || manifest.length !== files.length || manifest.slice(0, -1).some((entry) => !entry)) return null;
-    return await Promise.all(manifest.map((entry) => entry === null ? null : readPackedFile(store, entry)));
-  } catch {
-    return null;
-  }
-}
-
-async function saveArtifacts(store, key, values) {
-  await mkdir(path.join(store, "files"), { recursive: true, mode: 0o700 });
-  await mkdir(path.join(store, "combinations"), { recursive: true, mode: 0o700 });
-  const manifest = [];
+async function saveArtifacts(release, sourceKey, values) {
+  await mkdir(path.join(prebuilt, "files"), { recursive: true, mode: 0o700 });
+  await mkdir(path.join(prebuilt, "versions"), { recursive: true, mode: 0o700 });
+  const entries = [];
   for (const contents of values) {
-    const entry = contents === null ? null : { sha256: hash(contents), size: contents.length };
-    manifest.push(entry);
-    if (entry) {
-      const existing = await readPackedFile(store, entry).catch(() => null);
-      if (!existing) await replaceFile(packedPath(store, entry.sha256), await compress(contents), 0o600);
-    }
+    const entry = { sha256: hash(contents), size: contents.length };
+    entries.push(entry);
+    const existing = await readPackedFile(entry).catch(() => null);
+    if (!existing) await replaceFile(packedPath(entry.sha256), await compress(contents), 0o600);
   }
-  await replaceFile(manifestPath(store, key), JSON.stringify(manifest), 0o600);
+  await replaceFile(manifestPath(release), JSON.stringify({ ...release, sourceKey, files: entries }) + "\n", 0o600);
 }
 
-async function buildSelection(official, selected, formulas) {
-  const work = await mkdtemp(path.join(os.tmpdir(), "better-paseo-source-patch-"));
-  try {
-    return await compilePatch(official, work, selected, formulas);
-  } finally {
-    await rm(work, { recursive: true, force: true });
-  }
-}
-
-async function prebuild(directory, ids) {
-  let built = false;
-  const revisions = new Set(catalog.filter((patch) => !patch.pluginId).map((patch) => patch.revision));
-  for (const revision of revisions) {
-    const patches = catalog.filter((patch) => !patch.pluginId && patch.revision === revision);
-    let combinations = [[]];
-    for (const patch of patches) combinations = combinations.concat(combinations.map((selected) => [...selected, patch]));
-    const source = patches.some((patch) => patch.assets === "latex") ? await formulaSource(false) : null;
-    for (const selected of combinations.slice(1)) {
-      if (ids.length && (ids.length !== selected.length || !selected.every(({ id }) => ids.includes(id)))) continue;
-      const formulas = selected.some((patch) => patch.assets === "latex") ? source : null;
-      const key = await artifactKey(revision, selected, formulas);
-      if (!await readArtifacts(prebuilt, key)) {
-        await saveArtifacts(prebuilt, key, await buildSelection({ directory, revision }, selected, formulas));
+async function prebuild(directory, version) {
+  const releases = catalog.filter((release) => !version || release.version === version);
+  if (!releases.length) throw new Error(`补丁目录中没有 Better Paseo ${version}。`);
+  const formulas = await formulaSource();
+  const lock = JSON.parse(await readFile(path.join(root, "package-lock.json"), "utf8"));
+  // 管理器版本随官方更新，只有依赖变化才影响旧包的构建输入。
+  delete lock.version;
+  delete lock.packages[""].version;
+  const inputs = [hash(JSON.stringify(lock)), await mathInputs(formulas)];
+  for (const release of releases) {
+    const sourceKey = hash(JSON.stringify([release.revision, hash(await readFile(patchPath(release))), inputs]));
+    const manifest = await readManifest(release).catch(() => null);
+    const valid = manifest?.sourceKey === sourceKey &&
+      await Promise.all(manifest.files.map(readPackedFile)).then(() => true, () => false);
+    if (!valid) {
+      const work = await mkdtemp(path.join(os.tmpdir(), "better-paseo-source-patch-"));
+      try {
+        await saveArtifacts(release, sourceKey, await compilePatch(directory, release, work, formulas));
+      } finally {
+        await rm(work, { recursive: true, force: true });
       }
-      built = true;
-      console.log(`${revision.slice(0, 12)} ${selected.map(({ id }) => id).join(", ")}`);
+    }
+    console.log(`Better Paseo ${release.version} (${release.revision.slice(0, 7)})`);
+  }
+  if (version) return;
+
+  // 先确认保留的包全部可读，再清理超出窗口的包和无人引用的压缩文件。
+  const kept = new Set();
+  for (const release of catalog) {
+    const manifest = await readManifest(release);
+    for (const entry of manifest.files) {
+      await readPackedFile(entry);
+      kept.add(`${entry.sha256}.gz`);
     }
   }
-  if (!built) throw new Error("No Better Paseo patch combination matches the selection.");
+  const versions = new Set(catalog.map((release) => `${release.version}.json`));
+  for (const [folder, names, pattern] of [
+    ["versions", versions, /^\d+\.\d+\.\d+\.json$/],
+    ["files", kept, /^[a-f0-9]{64}\.gz$/],
+  ]) {
+    const directory = path.join(prebuilt, folder);
+    for (const name of await readdir(directory)) {
+      if (pattern.test(name) && !names.has(name)) await rm(path.join(directory, name));
+    }
+  }
 }
 
 async function saveBackup(receipt, originals) {
@@ -288,71 +286,38 @@ async function checkApplyAllowed() {
   }
 }
 
-const sameInstall = (official, receipt) => official?.directory === receipt?.directory && official?.revision === receipt?.revision;
-const activeIds = (receipt) => receipt?.active ?? ["latex"];
-
-function activeAt(receipt, current) {
-  if (!receipt || same(current, receipt.original)) return [];
-  if (same(current, receipt.patched)) return activeIds(receipt);
-  if (receipt.before && same(current, receipt.before)) return receipt.beforeActive === undefined ? [] : receipt.beforeActive;
-  return null;
-}
-
-function patchVersionsAt(receipt, current) {
-  return same(current, receipt?.patched) ? receipt?.patchVersions : receipt?.beforePatchVersions;
-}
-
-async function compatiblePatches(official) {
-  if (!official?.enabled) return new Set();
-  const sourcePatches = catalog.filter((patch) => !patch.pluginId);
-  const compatible = new Set(sourcePatches.filter((patch) => patch.revision === official.revision).map(({ id }) => id));
-  const unchecked = sourcePatches.filter((patch) => !compatible.has(patch.id));
-  if (!unchecked.length) return compatible;
-
-  const work = await mkdtemp(path.join(os.tmpdir(), "better-paseo-patch-check-"));
-  try {
-    const options = { cwd: official.directory, stdio: "ignore", env: { ...process.env, GIT_INDEX_FILE: path.join(work, "index") } };
-    execFileSync("git", ["read-tree", official.revision], options);
-    for (const patch of unchecked) {
-      const result = spawnSync("git", ["apply", "--check", "--cached", path.join(root, "patches", patch.source)], options);
-      if (result.error) throw result.error;
-      if (result.status === 0) compatible.add(patch.id);
-    }
-    return compatible;
-  } finally {
-    await rm(work, { recursive: true, force: true });
-  }
-}
+const sameInstall = (official, receipt) => Boolean(official && receipt &&
+  official.directory === receipt.directory && official.revision === receipt.revision);
+const findRelease = (official) => catalog.find((release) =>
+  release.version === official?.version && release.revision === official?.revision);
 
 async function inspect() {
-  const plugins = paseo("ls");
-  const official = await findOfficial(plugins);
+  const official = await findOfficial();
+  const release = findRelease(official);
+  const manifest = release ? await readManifest(release).catch(() => null) : null;
   const receipt = await readReceipt();
-  const current = official && sameInstall(official, receipt) ? hashes(await readFiles(official.directory)) : null;
-  const active = current ? activeAt(receipt, current) : [];
-  const installedPatchVersions = patchVersionsAt(receipt, current);
-  const compatible = await compatiblePatches(official);
+  let state = receipt ? "overwritten" : "unapplied";
+  if (sameInstall(official, receipt)) {
+    const current = hashes(await readFiles(official.directory));
+    if (same(current, receipt.original)) {
+      state = "unapplied";
+    } else {
+      try {
+        checkKnownFiles(receipt, current);
+        state = same(current, manifest?.files.map(({ sha256 }) => sha256)) ? "applied" : "outdated";
+      } catch {
+        state = "changed";
+      }
+    }
+  }
   return {
     installedVersion: official?.version ?? null,
     installedRevision: official?.revision ?? null,
-    patches: catalog.map(({ id: patchId, title, description, version, revision, patchVersion = 1, pluginId, requirement }) => {
-      if (pluginId) {
-        const plugin = plugins.find((entry) => entry.id === pluginId);
-        return {
-          kind: "plugin", id: patchId, title, description, requirement,
-          enabled: plugin?.enabled === true,
-          state: !plugin ? "missing" : !plugin.enabled ? "disabled" : plugin.status === "running" ? "enabled" : "failed",
-        };
-      }
-      return {
-        kind: "source", id: patchId, title, description, version, revision,
-        compatible: compatible.has(patchId),
-        state: active?.includes(patchId) ? ((installedPatchVersions?.[patchId] ?? 1) === patchVersion ? "applied" : "outdated")
-          : receipt && [...activeIds(receipt), ...(receipt.beforeActive ?? [])].includes(patchId) && !current ? "overwritten"
-          : receipt && activeIds(receipt).includes(patchId) && active === null ? "changed"
-          : receipt && activeIds(receipt).includes(patchId) && active.length === 0 ? "overwritten" : "unapplied",
-      };
-    }),
+    packageVersion: manifest?.version ?? null,
+    versions: catalog.map(({ version }) => version),
+    compatible: Boolean(official?.enabled && manifest),
+    canRestore: Boolean(official?.enabled && (state === "applied" || state === "outdated")),
+    state,
   };
 }
 
@@ -416,102 +381,58 @@ async function restoreAll() {
 }
 
 async function main() {
-  const [, , command, argument, ...ids] = process.argv;
+  const [, , command, argument, version] = process.argv;
   if (command === "status") return console.log(JSON.stringify(await inspect()));
   if (command === "restore-all") return restoreAll();
-  if (command === "prebuild") return prebuild(path.resolve(argument ?? path.dirname(root)), ids);
-  const operations = command === "change" ? JSON.parse(argument) : [{ id: argument ?? "latex", action: command }];
-  if (!Array.isArray(operations) || !operations.length ||
-    operations.some((operation) => !operation || (operation.action !== "apply" && operation.action !== "restore")) ||
-    new Set(operations.map(({ id }) => id)).size !== operations.length) {
-    throw new Error("Invalid Better Paseo patch selection.");
-  }
-  const requested = operations.map(({ id, action }) => {
-    const patch = catalog.find((entry) => entry.id === id);
-    if (!patch) throw new Error(`Unknown Better Paseo patch: ${id}`);
-    return { patch, action };
-  });
-  if (requested.some(({ patch }) => patch.pluginId)) {
-    if (requested.length !== 1) throw new Error("Independent plugins must be enabled or disabled separately.");
-    const [{ patch, action }] = requested;
-    const enabled = action === "apply";
-    const result = paseo(enabled ? "enable" : "disable", patch.pluginId);
-    if (result.id !== patch.pluginId || result.enabled !== enabled || result.status !== (enabled ? "running" : "disabled")) {
-      throw new Error(`${patch.title} ${enabled ? "开启" : "停用"}失败。`);
-    }
-    return;
-  }
-  const hasApply = requested.some(({ action }) => action === "apply");
-  const hasRestore = requested.some(({ action }) => action === "restore");
+  if (command === "prebuild") return prebuild(path.resolve(argument ?? path.dirname(root)), version);
+  if (command !== "apply" && command !== "restore") throw new Error("Unknown Better Paseo patch command.");
+
   const unlock = await acquireSourceLock();
   try {
-    if (hasApply) await checkApplyAllowed();
     const official = await findOfficial();
-    if (!official?.enabled) throw new Error("Enable the official Better Paseo plugin first.");
+    if (!official?.enabled) throw new Error("请先启用官方 Better Paseo。");
+    if (argument && official.revision !== argument) throw new Error("Better Paseo 已变更，请重新检查版本。");
     const { directory, revision } = official;
     let previous = await readReceipt();
+    const current = await readFiles(directory);
+    const currentHashes = hashes(current);
+    if (command === "restore") {
+      if (!sameInstall(official, previous)) throw new Error("当前安装没有可回退的补丁。");
+      checkKnownFiles(previous, currentHashes);
+      await activate(official, await readOriginals(previous), current);
+      await rm(backup, { recursive: true });
+      return console.log(`已回退 Better Paseo ${official.version} 补丁包。`);
+    }
+
+    await checkApplyAllowed();
+    const release = findRelease(official);
+    const manifest = release ? await readManifest(release) : null;
+    if (!manifest) throw new Error(`没有与 Better Paseo ${official.version} (${revision.slice(0, 7)}) 匹配的补丁包。`);
+    const next = await Promise.all(manifest.files.map(readPackedFile));
     if (previous && !sameInstall(official, previous)) {
-      if (hasRestore) throw new Error("Better Paseo was replaced. The saved backup belongs to the previous installation.");
-      // 为新版保留旧备份，使用新版的原始文件建立自己的备份。
+      // 保留其他安装的原始文件，当前安装单独建立备份。
       await rename(backup, path.join(storage, `previous-${randomUUID()}`));
       previous = null;
     }
-    const current = await readFiles(directory);
-    const currentHashes = hashes(current);
     const originals = previous ? await readOriginals(previous) : current;
     if (previous) checkKnownFiles(previous, currentHashes);
-    const active = activeAt(previous, currentHashes);
-    const activeSelection = new Set(active ?? activeIds(previous));
-    for (const { patch, action } of requested) {
-      if (action === "apply") activeSelection.add(patch.id);
-      else activeSelection.delete(patch.id);
-    }
-    const selected = catalog.filter((entry) => activeSelection.has(entry.id));
-    if (selected.length !== activeSelection.size) {
-      throw new Error("An applied patch is missing from the catalog.");
-    }
-    if (!selected.length) {
-      if (!previous) return console.log("Better Paseo has no source patch to restore.");
-      await activate(official, originals, current);
-      await rm(backup, { recursive: true });
-      return console.log("Restored the official Better Paseo renderer.");
-    }
     const stockServer = execFileSync("git", ["show", `${revision}:index.server.ts`], { cwd: directory });
-    if (!originals[0]?.equals(stockServer) || !originals[1] || !originals[2] || originals[3]) throw new Error("The Better Paseo install contains unexpected files.");
-    const formulas = selected.some((entry) => entry.assets === "latex") ? await formulaSource() : null;
-    const key = await artifactKey(revision, selected, formulas);
-    const cached = await readArtifacts(prebuilt, key) ?? await readArtifacts(artifacts, key);
-    const next = cached ?? await buildSelection(official, selected, formulas);
-    if (hasApply) await checkApplyAllowed();
-    const patchVersions = Object.fromEntries(selected.map((entry) => [entry.id, entry.patchVersion ?? 1]));
-    const receipt = { directory, revision, original: hashes(originals), patched: hashes(next), active: [...activeSelection], patchVersions };
-    const alreadyActive = previous && same(currentHashes, receipt.patched);
-    if (!alreadyActive) {
+    if (!originals[0]?.equals(stockServer) || !originals[1] || !originals[2] || originals[3]) {
+      throw new Error("The Better Paseo install contains unexpected files.");
+    }
+    await checkApplyAllowed();
+    const receipt = { directory, revision, original: hashes(originals), patched: hashes(next) };
+    if (!same(currentHashes, receipt.patched)) {
       if (previous) {
-        // 更新途中保留旧产物的校验值，用于失败回退和中断后的恢复。
-        await replaceFile(receiptFile, JSON.stringify({ ...receipt, before: currentHashes, beforeActive: active,
-          beforePatchVersions: patchVersionsAt(previous, currentHashes) }), 0o600);
+        // 保留切换前的校验值，支持失败回退和中断恢复。
+        await replaceFile(receiptFile, JSON.stringify({ ...receipt, before: currentHashes }), 0o600);
       } else {
         await saveBackup(receipt, originals);
       }
       await activate(official, next, current);
     }
     if (previous) await replaceFile(receiptFile, JSON.stringify(receipt), 0o600);
-    if (!cached) {
-      await saveArtifacts(artifacts, key, next).catch((error) => {
-        console.warn("Could not cache the Better Paseo build:", error.message);
-      });
-    }
-    await rm(path.join(backup, "artifacts"), { recursive: true, force: true }).catch((error) => {
-      console.warn("Could not remove the uncompressed artifact cache:", error.message);
-    });
-    if (alreadyActive) return console.log("The Better Paseo source patch is already applied.");
-    if (requested.length === 1) {
-      const [{ patch, action }] = requested;
-      console.log(action === "apply" ? `Applied ${patch.title}.` : `Restored ${patch.title}.`);
-    } else {
-      console.log("Updated the selected Better Paseo patches.");
-    }
+    console.log(`已应用 Better Paseo ${release.version} 补丁包。`);
   } finally {
     await unlock();
   }

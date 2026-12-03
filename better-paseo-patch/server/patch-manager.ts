@@ -5,10 +5,9 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { execCommand, type PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
-import { checkPatches, type PatchAction, patchInventory, patchResult, runPatch } from "../shared/patches-rpc";
+import { checkPatches, patchInventory, patchResult, runPatch } from "../shared/patches-rpc";
 
 const installId = "better-paseo-patch";
-const resultsSchema = z.record(z.string(), patchResult);
 type Result = z.output<typeof patchResult>;
 
 function detailFrom(error: unknown): string {
@@ -27,13 +26,13 @@ export function registerPatchManager(server: PluginServerContext): () => Promise
   const env = { ...process.env, PASEO_HOME: home, PASEO_CLI: cli,
     ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: "1" } : {}) };
   let scriptPath: Promise<string> | undefined;
-  let pending: PatchAction[] | undefined;
-  let results: Record<string, Result> = {};
+  let pending: Result | undefined;
+  let result: Result | undefined;
   let loaded: Promise<void> | undefined;
 
   function loadResults() {
     return loaded ??= readFile(resultFile, "utf8").then((text) => {
-      results = resultsSchema.parse(JSON.parse(text));
+      result = patchResult.parse(JSON.parse(text));
     }).catch(() => {});
   }
 
@@ -54,46 +53,33 @@ export function registerPatchManager(server: PluginServerContext): () => Promise
   server.handle(checkPatches, async () => {
     await loadResults();
     const inventory = await inspect();
-    return { ...inventory, patches: inventory.patches.map((patch) => {
-      const operation = pending?.find((entry) => entry.id === patch.id);
-      return { ...patch, result: operation ? { action: operation.action, outcome: "running" as const, detail: null } : results[patch.id] ?? null };
-    }) };
+    return { ...inventory, result: pending ?? (result?.revision === inventory.installedRevision ? result : null) };
   });
 
-  server.handle(runPatch, async (input) => {
+  server.handle(runPatch, async ({ action, revision }) => {
     if (pending) return { accepted: false, reason: "另一项补丁操作正在执行。" };
-    const operations = "operations" in input ? input.operations : [input];
-    if (new Set(operations.map(({ id }) => id)).size !== operations.length) {
-      return { accepted: false, reason: "同一个补丁只能选择一次。" };
-    }
-    pending = operations;
+    pending = { action, revision, outcome: "running", detail: null };
     let started = false;
     try {
       await loadResults();
-      const { patches } = await inspect();
-      for (const { id, action } of operations) {
-        const patch = patches.find((entry) => entry.id === id);
-        if (!patch) return { accepted: false, reason: "找不到此补丁。" };
-        if (patch.kind === "plugin") {
-          if (operations.length > 1) return { accepted: false, reason: "独立插件需要单独启停。" };
-          if (patch.state === "missing") return { accepted: false, reason: "请先安装此插件。" };
-        } else {
-          if (action === "apply" && !patch.compatible) return { accepted: false, reason: "当前 Better Paseo 版本不可应用此补丁。" };
-          if (action === "restore" && patch.state !== "applied" && patch.state !== "changed" && patch.state !== "outdated") {
-            return { accepted: false, reason: "当前安装没有这项补丁可回退。" };
-          }
-        }
+      const inventory = await inspect();
+      if (inventory.installedRevision !== revision) return { accepted: false, reason: "Better Paseo 已变更，请重新检查版本。" };
+      if (action === "apply" && (!inventory.compatible || inventory.state === "changed")) {
+        return { accepted: false, reason: "当前 Better Paseo 安装无法应用补丁。" };
+      }
+      if (action === "restore" && !inventory.canRestore) {
+        return { accepted: false, reason: "当前安装没有可回退的补丁。" };
       }
       const entry = await script();
       started = true;
-      void execCommand(process.execPath, [entry, "change", JSON.stringify(operations)], { env, maxBuffer: 4 * 1024 * 1024 }).then(
+      void execCommand(process.execPath, [entry, action, revision], { env, maxBuffer: 4 * 1024 * 1024 }).then(
         () => ({ outcome: "success" as const, detail: null }),
         (error: unknown) => ({ outcome: "failure" as const, detail: detailFrom(error) }),
-      ).then(async (result) => {
-        for (const { id, action } of operations) results[id] = { ...result, action };
+      ).then(async (outcome) => {
+        result = { action, revision, ...outcome };
         await mkdir(stateDir, { recursive: true, mode: 0o700 });
         const temp = `${resultFile}.${process.pid}.tmp`;
-        await writeFile(temp, JSON.stringify(results), { mode: 0o600 });
+        await writeFile(temp, JSON.stringify(result), { mode: 0o600 });
         await rename(temp, resultFile);
       }).catch((error: unknown) => {
         console.error("Could not save the patch result", detailFrom(error));
